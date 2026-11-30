@@ -263,18 +263,30 @@ class MatrixCanvas(tk.Canvas):
     def _release(self, _event): self._drag_column = None
     def _scroll_wheel(self, direction): self.yview('scroll', direction, 'units'); return 'break'
     def _wheel_pixels(self, axis, delta):
+        """Wheel scrolling glides over a few frames instead of jumping by rows."""
         steps = wheel_steps(delta, self._windowing_system)
-        attr = '_wheel_remainder_' + axis
-        pixels = getattr(self, attr) - steps * (self.row_height if axis == 'y' else 40)
-        whole = int(pixels)
-        setattr(self, attr, pixels - whole)
-        if not whole:
+        if not steps:
             return 'break'
-        if axis == 'y': self.offset_y += whole
-        else: self.offset_x += whole
-        self._clamp()
-        self._sync_scrollbars()
-        self._schedule()
+        from .ui_performance import Glide
+        glides = self.__dict__.setdefault('_glides', {})
+        if axis not in glides:
+            def get(a=axis):
+                return float(self.offset_y if a == 'y' else self.offset_x)
+
+            def set_(value, a=axis):
+                if a == 'y': self.offset_y = round(value)
+                else: self.offset_x = round(value)
+                self._clamp()
+                self._sync_scrollbars()
+                self._schedule()
+
+            def bounds(a=axis):
+                width, height = self._dimensions()
+                if a == 'y':
+                    return 0, max(0, len(self.rows) * self.row_height - height)
+                return 0, max(0, self.edges[-1] - width)
+            glides[axis] = Glide(self, get, set_, bounds=bounds, epsilon=0.5)
+        glides[axis].by(-steps * (self.row_height * 3 if axis == 'y' else 80))
         return 'break'
 
     def _wheel(self, event): return self._wheel_pixels('y', event.delta)

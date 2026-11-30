@@ -23,6 +23,7 @@ from is2_re.modules import MANIFEST, parse_manifest  # noqa: E402
 
 FIXED_TIME = (2020, 1, 1, 0, 0, 0)
 SKIP = {"__pycache__", ".git", ".DS_Store", "Thumbs.db"}
+TEXT_SUFFIXES = {".py", ".json", ".md", ".txt", ".toml", ".cfg", ".ini"}
 
 
 def pack(folder: Path, output: Path) -> tuple[Path, dict]:
@@ -34,12 +35,19 @@ def pack(folder: Path, output: Path) -> tuple[Path, dict]:
     output.mkdir(parents=True, exist_ok=True)
     archive = output / f"{manifest.id}-{manifest.version}.zip"
     files = sorted(p for p in folder.rglob("*") if p.is_file() and not SKIP.intersection(p.parts) and p.suffix not in (".pyc", ".pyo"))
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as handle:
+    # Stored, not deflated: compressed bytes depend on the zlib version, and the
+    # release machine must produce exactly the SHA-256 listed in index.json.
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as handle:
         for path in files:
             info = zipfile.ZipInfo(path.relative_to(folder).as_posix(), FIXED_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_STORED
             info.external_attr = 0o644 << 16
-            handle.writestr(info, path.read_bytes())
+            data = path.read_bytes()
+            if path.suffix.lower() in TEXT_SUFFIXES:
+                # Same bytes whatever line endings the checkout used (Windows
+                # runners convert to CRLF): the SHA-256 in index.json must match.
+                data = data.replace(b"\r\n", b"\n")
+            handle.writestr(info, data)
     entry = dict(manifest_data)
     entry["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
     entry["size"] = archive.stat().st_size

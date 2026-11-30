@@ -1167,5 +1167,13 @@
   "Дерево действий": "Árbol de acciones",
   "Показать или скрыть дерево действий слева от схемы.": "Mostrar u ocultar el árbol de acciones a la izquierda del diagrama.",
   "лист": "hoja",
-  "Резервные копии хранятся в общей папке приложения: {path}. Восстановление текущего файла сначала создаёт rollback-копию.": "Las copias de seguridad se guardan en la carpeta común de la aplicación: {path}. Al restaurar el archivo actual, primero se crea una copia de reversión."
+  "Резервные копии хранятся в общей папке приложения: {path}. Восстановление текущего файла сначала создаёт rollback-копию.": "Las copias de seguridad se guardan en la carpeta común de la aplicación: {path}. Al restaurar el archivo actual, primero se crea una copia de reversión.",
+  "Эмпирическая": "Empírica",
+  "Статистическая": "Estadística",
+  "(без описания)": "(sin descripción)",
+  "Будут внесены изменения:": "Se harán los siguientes cambios:",
+  "Изменение можно отменить через Ctrl+Z.": "El cambio se puede deshacer con Ctrl+Z.",
+  "Изменение не применяется: {error}": "No se puede aplicar el cambio: {error}",
+  "Проверка проекта после изменения:": "Comprobación del proyecto tras el cambio:",
+  "Скрыть панель": "Ocultar el panel"
 }

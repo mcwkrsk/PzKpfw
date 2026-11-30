@@ -337,6 +337,70 @@ class ModuleAPI:
         from .i18n import tr
         return tr(message)
 
+    # ---- added in 1.1.1 ------------------------------------------------------------------------
+    def add_side_panel(self, title: str, build, *, button: str | None = None, tooltip: str = ""):
+        """A panel in the right-hand dock with a toggle button at the top right.
+
+        build(frame) fills the ttk.Frame it is given. Returns a handle with
+        show(), hide(), toggle(), visible() and on_show(callback).
+        """
+        return self._host.module_add_panel(self._module, str(title), build, button or str(title), str(tooltip))
+
+    def select_action(self, action_id) -> None:
+        """Show the action in «Формирование СПД» and select it."""
+        self._host.module_select_action(str(action_id))
+
+    def on_document_changed(self, callback) -> None:
+        """callback() after a project is opened, created, edited, undone or closed."""
+        self._host.module_document_listeners.append(callback)
+
+    def on_theme_changed(self, callback) -> None:
+        """callback() after the user switches between the dark and light theme."""
+        self._host.module_theme_listeners.append(callback)
+
+    def preview_change(self, message: str, summary: list[str], change) -> bool:
+        """Run change(document) on a copy first, show summary and the result of the
+        project check, and apply it as one undoable edit only if the user agrees."""
+        return self._host.module_preview_change(str(message), [str(line) for line in summary], change)
+
+    def run_in_background(self, work, done=None, failed=None) -> None:
+        """work() runs in a thread (no Tk calls there!); done(result) or
+        failed(exception) then run on the Tk thread."""
+        self._host.module_run_background(work, done, failed)
+
+    def selected_action(self):
+        """ID of the action selected in «Формирование СПД», or None."""
+        return self._host.module_selected_action()
+
+    def notify(self, text: str) -> None:
+        """Short message in the status bar."""
+        self._host.module_notify(str(text))
+
+    def palette(self) -> dict:
+        """Colours of the current theme (keys: bg, surface, ink, muted, primary, …)."""
+        return self._host.module_palette()
+
+    # Secrets (API keys): stored per module, in the Windows Credential Manager.
+    def _secret_name(self, name: str) -> str:
+        return f"{self.module_id}/{name}"
+
+    def get_secret(self, name: str):
+        from . import secrets_store
+        return secrets_store.get_secret(self._secret_name(name))
+
+    def set_secret(self, name: str, value: str) -> None:
+        from . import secrets_store
+        secrets_store.set_secret(self._secret_name(name), value)
+
+    def delete_secret(self, name: str) -> None:
+        from . import secrets_store
+        secrets_store.delete_secret(self._secret_name(name))
+
+    def secret_storage(self) -> str:
+        """'windows' (Credential Manager) or 'file'."""
+        from . import secrets_store
+        return secrets_store.backend()
+
 
 def load_modules(host, modules: list[InstalledModule]) -> list[InstalledModule]:
     """Import enabled, compatible modules and call their register(api).

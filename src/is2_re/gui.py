@@ -49,7 +49,7 @@ from .focus_view import PackSnapshot
 from .tooltips import ButtonTooltips
 from . import installation, modules as pz_modules, autosave as pz_autosave
 from .modules_gui import ModulesDialog, UpdateController
-from .ui_theme import load_interface_mode, save_interface_mode, load_recent_files, remember_recent_file, apply_theme, load_theme, save_theme, load_tooltips, save_tooltips, BACKGROUND, SURFACE, INK, MUTED, BORDER, PRIMARY, PALETTES
+from .ui_theme import enable_windows_dpi_awareness, scaled_size, scaled_pair, ui_scale, load_interface_mode, save_interface_mode, load_recent_files, remember_recent_file, apply_theme, load_theme, save_theme, load_tooltips, save_tooltips, BACKGROUND, SURFACE, INK, MUTED, BORDER, PRIMARY, PALETTES
 from .feature_audit import feature_audit
 from .matrix_view import grouped_matrix, cell_description, inferred_structural_marks, matrix_context
 from .matrix_canvas import MatrixCanvas, wheel_steps
@@ -169,7 +169,7 @@ class JsonAttributesDialog(tk.Toplevel):
     def __init__(self, master, title: str, attributes: dict[str, str]):
         super().__init__(master)
         self.title(title)
-        self.geometry("560x420")
+        self.geometry(scaled_size(self, "560x420"))
         self.result = None
         ttk.Label(self, text=tr("Атрибуты XML в формате JSON. Поле id менять нельзя."), padding=8).pack(anchor="w")
         self.text = tk.Text(self, wrap="none", undo=True)
@@ -199,6 +199,73 @@ class JsonAttributesDialog(tk.Toplevel):
             messagebox.showerror(tr("Некорректные атрибуты"), str(exc), parent=self)
 
 
+class ModulePanelHandle:
+    """What ModuleAPI.add_side_panel returns."""
+    def __init__(self, dock, key):
+        self._dock, self.key = dock, key
+
+    def show(self):
+        self._dock.show(self.key)
+
+    def hide(self):
+        if self.visible():
+            self._dock.hide()
+
+    def toggle(self):
+        self._dock.toggle(self.key)
+
+    def visible(self):
+        return self._dock.is_open and self._dock.current == self.key
+
+    def on_show(self, callback):
+        self._dock.panels[self.key].on_show.append(callback)
+
+
+class ChangePreviewDialog(tk.Toplevel):
+    """«Применить изменения?» with the list of changes and the check result."""
+    def __init__(self, app, message, summary, problems):
+        super().__init__(app)
+        self.result = False
+        self.title(message)
+        self.transient(app)
+        self.geometry(scaled_size(self, "620x460"))
+        outer = ttk.Frame(self, padding=14)
+        outer.pack(fill='both', expand=True)
+        ttk.Label(outer, text=message, style='AppAccent.TLabel', wraplength=560).pack(anchor='w')
+        ttk.Label(outer, text=tr('Будут внесены изменения:'), style='Muted.TLabel').pack(anchor='w', pady=(8, 4))
+        frame = ttk.Frame(outer)
+        frame.pack(fill='both', expand=True)
+        scroll = ttk.Scrollbar(frame)
+        scroll.pack(side='right', fill='y')
+        box = tk.Text(frame, wrap='word', height=12, yscrollcommand=scroll.set)
+        box.pack(fill='both', expand=True)
+        scroll.configure(command=box.yview)
+        box.insert('1.0', '\n'.join('• ' + line for line in summary) or tr('(без описания)'))
+        if problems:
+            box.insert('end', '\n\n' + tr('Проверка проекта после изменения:') + '\n'
+                       + '\n'.join('  ! ' + p for p in problems[:30]))
+        box.configure(state='disabled')
+        buttons = ttk.Frame(outer)
+        buttons.pack(fill='x', pady=(10, 0))
+        ttk.Button(buttons, text=tr('Применить'), style='Primary.TButton', command=self._apply).pack(side='right')
+        ttk.Button(buttons, text=tr('Отмена'), command=self.destroy).pack(side='right', padx=(0, 8))
+        ttk.Label(buttons, text=tr('Изменение можно отменить через Ctrl+Z.'), style='Muted.TLabel').pack(side='left')
+        self.bind('<Escape>', lambda _e: self.destroy())
+        self.bind('<Return>', lambda _e: self._apply())
+        apply_theme(app, app.theme_name.get())
+
+    def _apply(self):
+        self.result = True
+        self.destroy()
+
+    @classmethod
+    def ask(cls, app, message, summary, problems):
+        dialog = cls(app, message, summary, problems)
+        dialog.grab_set()
+        dialog.wait_window()
+        return dialog.result
+
+
 class Is2Studio(tk.Tk):
     @property
     def dirty(self) -> bool:
@@ -215,10 +282,11 @@ class Is2Studio(tk.Tk):
                     (helper.reset if name == 'autosave' else helper.discard)()
 
     def __init__(self):
+        enable_windows_dpi_awareness()      # crisp fonts on 125 % / 150 % screens
         super().__init__()
         self.title(tr("PzKpfw — редактор проектов .is2"))
-        self.geometry("1320x820")
-        self.minsize(1050, 650)
+        self.geometry(scaled_size(self, "1320x820"))
+        self.minsize(*scaled_pair(self, 1050, 650))
         self._install_app_icon()
         self.theme_name = tk.StringVar(value=load_theme())
         self.language_code = tk.StringVar(value=get_language())
@@ -270,6 +338,11 @@ class Is2Studio(tk.Tk):
         self.updates = UpdateController(self)
         self.loaded_modules = []
         self._module_menu_separator = False
+        self.module_document_listeners = []
+        self.module_theme_listeners = []
+        self._document_changed_soon = DebouncedCallback(self, self._document_changed, interval_ms=250)
+        self._dock_buttons = []
+        self.module_dock = None
         # Modules and the daily update check start after the window is shown.
         self.after_idle(self._load_modules)
         if installation.automatic_check_due():
@@ -2431,7 +2504,7 @@ class Is2Studio(tk.Tk):
             return
         window = tk.Toplevel(self)
         window.title(tr("История изменений — PzKpfw"))
-        window.geometry("900x520")
+        window.geometry(scaled_size(window, "900x520"))
         self.history_window = window
         ttk.Label(window, text=tr("История текущей сессии документа. Снимки остаются в памяти; журнал содержит только метаданные."), padding=8).pack(anchor="w")
         tabs = ttk.Notebook(window)
@@ -2596,8 +2669,8 @@ class Is2Studio(tk.Tk):
 
         dialog = tk.Toplevel(self)
         dialog.title(tr("Диагностика и пакетное восстановление ссылок"))
-        dialog.geometry("980x650")
-        dialog.minsize(780, 520)
+        dialog.geometry(scaled_size(dialog, "980x650"))
+        dialog.minsize(*scaled_pair(dialog, 780, 520))
         dialog.transient(self)
         outer = ttk.Frame(dialog, padding=10)
         outer.pack(fill="both", expand=True)
@@ -2786,8 +2859,8 @@ class Is2Studio(tk.Tk):
 
         dialog = tk.Toplevel(self)
         dialog.title(tr("Сравнение версий .is2 — выборочное восстановление"))
-        dialog.geometry("1160x700")
-        dialog.minsize(900, 540)
+        dialog.geometry(scaled_size(dialog, "1160x700"))
+        dialog.minsize(*scaled_pair(dialog, 900, 540))
         dialog.transient(self)
         summary = diff.summary
         ttk.Label(
@@ -2964,8 +3037,8 @@ class Is2Studio(tk.Tk):
 
         dialog = tk.Toplevel(self)
         dialog.title(tr("Сопоставление графов связей — PzKpfw"))
-        dialog.geometry("1420x820")
-        dialog.minsize(1000, 620)
+        dialog.geometry(scaled_size(dialog, "1420x820"))
+        dialog.minsize(*scaled_pair(dialog, 1000, 620))
         dialog.transient(self)
         summary = report["summary"]
         ttk.Label(
@@ -3102,8 +3175,8 @@ class Is2Studio(tk.Tk):
 
         dialog = tk.Toplevel(self)
         dialog.title(tr("Трёхстороннее объединение .is2"))
-        dialog.geometry("1120x700")
-        dialog.minsize(860, 520)
+        dialog.geometry(scaled_size(dialog, "1120x700"))
+        dialog.minsize(*scaled_pair(dialog, 860, 520))
         dialog.transient(self)
         ttk.Label(
             dialog,
@@ -3236,7 +3309,7 @@ class Is2Studio(tk.Tk):
                     lines.append("  • " + tr("Удаление возможно только через проверенный каскад, если модель подтвердит его безопасность"))
         if len(lines) == 5:
             lines.append(tr("Видимых зависимостей не найдено."))
-        dialog = tk.Toplevel(self); dialog.title(tr("Аудит зависимостей проекта")); dialog.geometry("760x520")
+        dialog = tk.Toplevel(self); dialog.title(tr("Аудит зависимостей проекта")); dialog.geometry(scaled_size(dialog, "760x520"))
         text = tk.Text(dialog, wrap="none", font=("Consolas", 9)); text.pack(fill="both", expand=True, padx=8, pady=8)
         text.insert("1.0", "\n".join(lines)); text.configure(state="disabled")
         ttk.Button(dialog, text=tr("Закрыть"), command=dialog.destroy).pack(anchor="e", padx=8, pady=(0, 8))
@@ -3499,7 +3572,7 @@ class Is2Studio(tk.Tk):
         records = list_project_backups(self.path)
         window = tk.Toplevel(self)
         window.title(f"Резервные копии — {self.path.name}")
-        window.geometry("900x430")
+        window.geometry(scaled_size(window, "900x430"))
         window.transient(self)
         ttk.Label(window, text=tr("Резервные копии хранятся в общей папке приложения: {path}. Восстановление текущего файла сначала создаёт rollback-копию.").format(path=backups_home()), padding=8, wraplength=850).pack(anchor="w")
         tree = GridTreeview(window, columns=("created", "size", "valid", "hash"), show="headings", selectmode="browse")
@@ -3768,6 +3841,11 @@ class Is2Studio(tk.Tk):
         self.matrix_tree._schedule()
         self._refresh_diagram()
         self._refresh_graph()
+        for callback in list(getattr(self, 'module_theme_listeners', ())):
+            try:
+                callback()
+            except Exception as exc:
+                self.status.set(tr('Ошибка модуля') + f': {type(exc).__name__}: {exc}')
         if not save_theme(name):
             messagebox.showwarning(tr("Настройки"), tr("Тема применена, но сохранить её для следующего запуска не удалось."), parent=self)
 
@@ -3778,7 +3856,7 @@ class Is2Studio(tk.Tk):
         report = feature_audit(self.doc)
         window = tk.Toplevel(self)
         window.title(tr("Возможности и ограничения проекта"))
-        window.geometry("850x620")
+        window.geometry(scaled_size(window, "850x620"))
         ttk.Label(window, text=tr("Аудит восстановленных функций"), font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
         ttk.Label(window, text=tr("Статус экспериментальных функций не означает полного соответствия ИС-2."), padding=(12, 0)).pack(anchor="w")
         frame = ttk.Frame(window, padding=12)
@@ -3855,6 +3933,8 @@ class Is2Studio(tk.Tk):
             getattr(self, refresh)()
 
     def refresh_all(self):
+        if self.module_document_listeners:
+            self._document_changed_soon.request()
         if self.doc is None:
             return
         # Derived views are rebuilt from the document after every refresh.
@@ -4505,7 +4585,7 @@ class Is2Studio(tk.Tk):
         }
         dialog = tk.Toplevel(self)
         dialog.title(tr("Обзор ConceptModel — PzKpfw"))
-        dialog.geometry("820x560")
+        dialog.geometry(scaled_size(dialog, "820x560"))
         text = tk.Text(dialog, wrap="none", font=("Consolas", 9))
         text.pack(fill="both", expand=True, padx=8, pady=8)
         text.insert("1.0", json.dumps(report, ensure_ascii=False, indent=2))
@@ -4682,6 +4762,8 @@ class Is2Studio(tk.Tk):
         failed = [m.manifest.name for m in self.loaded_modules if m.enabled and m.error]
         if failed:
             self.status.set(tr("Ошибка модуля") + ": " + ", ".join(failed))
+        if self.module_dock is not None:
+            self.module_dock.restore()
 
     def module_command_added(self, module, label, callback):
         if not self._module_menu_separator:
@@ -4715,10 +4797,128 @@ class Is2Studio(tk.Tk):
         self._mark_dirty(message)
         self.refresh_all()
 
+    # ---- module API added in 1.1.1 -----------------------------------------------------------
+    def _ensure_dock(self):
+        if self.module_dock is None:
+            from .module_dock import ModuleDock
+            self.module_dock = ModuleDock(self)
+        return self.module_dock
+
+    def module_add_panel(self, module, title, build, button_label, tooltip):
+        dock = self._ensure_dock()
+        key = f'{module.manifest.id}:{len(dock.panels)}'
+
+        def safe_build(frame):
+            try:
+                build(frame)
+            except Exception as exc:  # a module must not break the editor
+                ttk.Label(frame, text=f'{module.manifest.name}: {type(exc).__name__}: {exc}',
+                          wraplength=300, style='Muted.TLabel').pack(anchor='w')
+        panel = dock.add_panel(key, title, button_label, safe_build, tooltip)
+        self._dock_buttons.append(panel.button)
+        apply_theme(self, self.theme_name.get())
+        if self.interface_mode == 'simple':
+            self._fit_nav_row_reset()
+        else:
+            self._pack_right_group(self._full_header)
+        return ModulePanelHandle(dock, key)
+
+    def _fit_nav_row_reset(self):
+        self._nav_overflow_active = None   # force the right group to be packed again
+        self._pack_right_group(self._nav_row)
+        self._request_fit_nav()
+
+    def module_select_action(self, ident):
+        if self.doc is None:
+            return
+        try:
+            self.doc.action(ident)
+        except (KeyError, ValueError):
+            return
+        self.notebook.select(self.course_page)
+        panel = self.course_panel
+        panel.select_action(ident)
+        self.update_idletasks()
+        panel._draw_pending and panel._draw()
+        if not panel.canvas.find_withtag('course-action:' + ident):
+            panel._navigate_scene(None, None)        # the whole structure contains every action
+            panel._draw()
+        items = panel.canvas.find_withtag('course-action:' + ident)
+        if items:
+            x1, y1, x2, y2 = panel.canvas.bbox(items[0])
+            from .ui_performance import _move_view_to
+            _move_view_to(panel.canvas, (x1 + x2) / 2 - panel.canvas.winfo_width() / 2,
+                          (y1 + y2) / 2 - panel.canvas.winfo_height() / 2)
+
+    def _document_changed(self):
+        for callback in list(self.module_document_listeners):
+            try:
+                callback()
+            except Exception as exc:
+                self.status.set(tr('Ошибка модуля') + f': {type(exc).__name__}: {exc}')
+
+    def module_preview_change(self, message, summary, change):
+        if self.doc is None:
+            messagebox.showinfo(tr('Модули'), tr('Сначала откройте проект.'), parent=self)
+            return False
+        staged = self.doc.clone()
+        try:
+            change(staged)
+            problems = staged.validate(deep=False)
+        except Exception as exc:
+            messagebox.showerror(tr('Модули'), tr('Изменение не применяется: {error}').format(
+                error=f'{type(exc).__name__}: {exc}'), parent=self)
+            return False
+        if not ChangePreviewDialog.ask(self, message, summary, problems):
+            return False
+        self.module_apply_change(message, change)
+        return True
+
+    def module_run_background(self, work, done=None, failed=None):
+        import threading
+        import queue
+        box = queue.Queue(maxsize=1)
+
+        def run():
+            try:
+                box.put((True, work()))
+            except BaseException as exc:  # reported on the Tk thread
+                box.put((False, exc))
+        threading.Thread(target=run, daemon=True).start()
+
+        def poll():
+            try:
+                ok, value = box.get_nowait()
+            except queue.Empty:
+                try:
+                    self.after(40, poll)
+                except tk.TclError:
+                    pass
+                return
+            callback = done if ok else failed
+            if callback is None:
+                if not ok:
+                    self.status.set(tr('Ошибка модуля') + f': {type(value).__name__}: {value}')
+                return
+            try:
+                callback(value)
+            except Exception as exc:
+                self.status.set(tr('Ошибка модуля') + f': {type(exc).__name__}: {exc}')
+        self.after(40, poll)
+
+    def module_selected_action(self):
+        return getattr(self.course_panel, 'selected_id', None) if self.doc is not None else None
+
+    def module_notify(self, text):
+        self.status.set(text)
+
+    def module_palette(self):
+        return dict(PALETTES[self.theme_name.get()])
+
     def module_show_text(self, title, text):
         window = tk.Toplevel(self)
         window.title(title)
-        window.geometry("760x520")
+        window.geometry(scaled_size(window, "760x520"))
         outer = ttk.Frame(window)
         outer.pack(fill="both", expand=True)
         frame = ttk.Frame(outer, padding=12)
@@ -4767,7 +4967,7 @@ class Is2Studio(tk.Tk):
         self.interface_mode = mode
         simple = mode == 'simple'
         nav = self._nav_row
-        right = (self.theme_button, self.tooltip_button, self.interface_button, self.file_label)
+        right = self._right_group()
         for widget in right + (self.menu_button, self._full_header, self._full_separator, self._full_toolbar):
             widget.pack_forget()
         self._nav_overflow.pack_forget()
@@ -4784,12 +4984,7 @@ class Is2Studio(tk.Tk):
             self._full_separator.pack(fill='x', padx=20, pady=(0, 2), before=nav)
             self._full_toolbar.pack(fill='x', before=nav)
             container = self._full_header
-        self.theme_button.pack(in_=container, side='right')
-        self.tooltip_button.pack(in_=container, side='right', padx=(0, 8))
-        self.interface_button.pack(in_=container, side='right', padx=(0, 8))
-        self.file_label.pack(in_=container, side='right', padx=(0, 14))
-        for widget in right:
-            widget.lift()
+        self._pack_right_group(container)
         self.interface_button.configure(text=self._interface_label())
         if simple:
             self._request_fit_nav()
@@ -4882,10 +5077,10 @@ class Is2Studio(tk.Tk):
         self._align_nav_to_page()
         try:
             nav = self._nav_row
-            group = (self.theme_button, self.tooltip_button, self.interface_button, self.file_label)
+            group = self._right_group()
             tabs = [self.menu_button] + list(self.navigation_buttons.values())
             needed = (sum(w.winfo_reqwidth() + 5 for w in tabs) + 12
-                      + sum(w.winfo_reqwidth() for w in group) + 8 + 8 + 14 + 40)
+                      + sum(w.winfo_reqwidth() + 8 for w in group) + 14 + 40)
             overflow = nav.winfo_width() > 1 and needed > nav.winfo_width()
         except tk.TclError:
             return
@@ -4899,10 +5094,20 @@ class Is2Studio(tk.Tk):
             self._nav_overflow.pack(fill='x', after=nav)
         else:
             self._nav_overflow.pack_forget()
-        self.theme_button.pack(in_=container, side='right')
-        self.tooltip_button.pack(in_=container, side='right', padx=(0, 8))
-        self.interface_button.pack(in_=container, side='right', padx=(0, 8))
-        self.file_label.pack(in_=container, side='right', padx=(0, 14))
+        self._pack_right_group(container)
+
+    def _right_group(self):
+        """Top-right widgets, right to left: theme, tooltips, interface, module panels, file name."""
+        return (self.theme_button, self.tooltip_button, self.interface_button,
+                *getattr(self, '_dock_buttons', ()), self.file_label)
+
+    def _pack_right_group(self, container):
+        group = self._right_group()
+        for widget in group:
+            widget.pack_forget()
+        for index, widget in enumerate(group):
+            gap = 0 if index == 0 else (14 if widget is self.file_label else 8)
+            widget.pack(in_=container, side='right', padx=(0, gap))
         for widget in group:
             widget.lift()
 

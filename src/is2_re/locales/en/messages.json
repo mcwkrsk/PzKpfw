@@ -1167,5 +1167,13 @@
   "Дерево действий": "Action tree",
   "Показать или скрыть дерево действий слева от схемы.": "Show or hide the action tree to the left of the diagram.",
   "лист": "sheet",
-  "Резервные копии хранятся в общей папке приложения: {path}. Восстановление текущего файла сначала создаёт rollback-копию.": "Backups are kept in the application's shared folder: {path}. Restoring the current file first creates a rollback copy."
+  "Резервные копии хранятся в общей папке приложения: {path}. Восстановление текущего файла сначала создаёт rollback-копию.": "Backups are kept in the application's shared folder: {path}. Restoring the current file first creates a rollback copy.",
+  "Эмпирическая": "Empirical",
+  "Статистическая": "Statistical",
+  "(без описания)": "(no description)",
+  "Будут внесены изменения:": "The following changes will be made:",
+  "Изменение можно отменить через Ctrl+Z.": "The change can be undone with Ctrl+Z.",
+  "Изменение не применяется: {error}": "The change cannot be applied: {error}",
+  "Проверка проекта после изменения:": "Project check after the change:",
+  "Скрыть панель": "Hide the panel"
 }

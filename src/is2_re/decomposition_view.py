@@ -16,7 +16,8 @@ from .coursework import SHEET_DEPTH, build_course_scene, sheet_actions, _wrapped
 from .gui_models import action_tree_rows
 from .specifications import action_code
 from .button_notebook import ButtonNotebook
-from .ui_performance import CoalescedCallback, DebouncedCallback, ZOOM_REDRAW_DELAY_MS, preview_scale
+from .ui_performance import (CoalescedCallback, DebouncedCallback, SmoothCanvasScroll, SmoothZoom, ViewportResize,
+                             ZoomFonts, ZOOM_REDRAW_DELAY_MS, preview_scale, redraw_keeping_view)
 from .focus_view import PackSnapshot
 from .document import reads_document
 
@@ -159,6 +160,19 @@ def diagram_svg(doc,focus=None,*,show_codes=True,show_symbols=True):
     return '\n'.join(result)
 
 
+
+def _event_anchor(event):
+    x, y = getattr(event, 'x', None), getattr(event, 'y', None)
+    return (x, y) if isinstance(x, (int, float)) and isinstance(y, (int, float)) else None
+
+
+def _stop_motion(view):
+    """Stop running zoom/scroll animations before the view jumps elsewhere."""
+    for name in ('_smooth_zoom', '_smooth_scroll'):
+        motion = getattr(view, name, None)
+        if motion is not None:
+            motion.stop()
+
 class DecompositionPanel(ttk.Frame):
     def __init__(self,master,app):
         super().__init__(master);self.app=app;self.focus=None;self.zoom=1.;self._ids=[]
@@ -182,8 +196,14 @@ class DecompositionPanel(ttk.Frame):
         self._focus_return_bar=ttk.Button(self.tabs.bar,text=tr('← Вернуться'),command=self.app.exit_diagram_focus)
         self.canvas=tk.Canvas(holder,background='#1b1b29',highlightthickness=0)
         self._resize_redraw = CoalescedCallback(self.canvas, self.draw)
-        self._zoom_redraw = DebouncedCallback(self.canvas, self.draw, interval_ms=ZOOM_REDRAW_DELAY_MS)
-        self.canvas.bind('<Configure>', self._resize_redraw.request)
+        self._zoom_fonts = ZoomFonts()
+        self._zoom_redraw = DebouncedCallback(self.canvas, lambda: redraw_keeping_view(self.canvas, self.draw),
+                                              interval_ms=ZOOM_REDRAW_DELAY_MS)
+        self._smooth_zoom = SmoothZoom(self.canvas, lambda: self.zoom, lambda value: setattr(self, 'zoom', value),
+                                       self._preview_zoom, self._zoom_redraw.request)
+        self._smooth_scroll = SmoothCanvasScroll(self.canvas)
+        self._viewport_resize = ViewportResize(self.canvas, self._resize_redraw)
+        self.canvas.bind('<Configure>', self._viewport_resize)
         # A hidden diagram is drawn when its canvas is shown again.
         self._draw_pending = False
         self.canvas.bind('<Map>', self._draw_if_pending, add='+')
@@ -197,8 +217,8 @@ class DecompositionPanel(ttk.Frame):
         self.canvas.bind('<Double-1>',self._open_node)
         self.canvas.bind('<Button-1>', lambda _e: self.canvas.focus_set())
         self.canvas.bind('<Control-MouseWheel>', self._wheel_zoom)
-        self.canvas.bind('<Control-Button-4>',lambda _e:self.scale(1.08))
-        self.canvas.bind('<Control-Button-5>',lambda _e:self.scale(1/1.08))
+        self.canvas.bind('<Control-Button-4>',lambda e:self.scale(1.08,(e.x,e.y)))
+        self.canvas.bind('<Control-Button-5>',lambda e:self.scale(1/1.08,(e.x,e.y)))
         self.canvas.bind('<Control-Key-0>',lambda _e:self.fit())
         self.canvas.bind('<Left>',lambda _e:self.step(-1))
         self.canvas.bind('<Right>',lambda _e:self.step(1))
@@ -246,6 +266,7 @@ class DecompositionPanel(ttk.Frame):
 
     def _tab_changed(self,_event=None):
         self.focus=self._frames.get(self.tabs.select())
+        _stop_motion(self)
         self.zoom=1.
         self.draw()
         self.canvas.xview_moveto(0);self.canvas.yview_moveto(0)
@@ -260,33 +281,40 @@ class DecompositionPanel(ttk.Frame):
         tabs=self.tabs.tabs()
         if tabs:self.tabs.select(tabs[max(0,min(len(tabs)-1,self.tabs.index('current')+direction))])
 
-    def scale(self,factor):
+    def scale(self,factor,anchor=None):
         old=self.zoom
         self.zoom=max(.25,min(2.5,self.zoom*factor))
         if self.zoom==old:
             return 'break'
         if self.app.doc is not None:
-            preview_scale(self.canvas,self.zoom/old)
-            self._zoom_redraw.request()
+            target, self.zoom = self.zoom, old
+            self._smooth_zoom.by(target / old, anchor)
         else:
             self._resize_redraw.request()
         return 'break'
 
+    def _preview_zoom(self, factor, anchor):
+        preview_scale(self.canvas, factor, anchor)
+        self._zoom_fonts.preview(self.zoom)
+
     def _wheel_zoom(self, event):
         if event.delta:
             steps = event.delta / 120 if self.canvas.tk.call('tk', 'windowingsystem') == 'win32' else event.delta
-            self.scale(1.08 ** steps)
+            self.scale(1.08 ** steps, _event_anchor(event))
         return 'break'
 
     def fit(self):
         if self.app.doc is None:return
         _,w,h=primitives(self.app.doc,self.focus,show_codes=self.show_codes.get(),show_symbols=self.show_symbols.get())
+        _stop_motion(self)
         self.canvas.update_idletasks();self.zoom=max(.25,min(1.5,(self.canvas.winfo_width()-20)/max(1,w),(self.canvas.winfo_height()-20)/max(1,h)))
         self.draw();self.canvas.xview_moveto(0);self.canvas.yview_moveto(0)
 
     def draw(self):
         canvas = self.canvas
         self._draw_pending = False
+        if getattr(self, '_viewport_resize', None) is not None:
+            self._viewport_resize.drawn = None
         canvas.delete('all')
         dark = self.app.theme_name.get() == 'dark'
         canvas.configure(background='#1b1b29' if dark else '#ffffff')
@@ -323,6 +351,10 @@ class DecompositionPanel(ttk.Frame):
                 if sz not in self._fonts:self._fonts[sz]=tkfont.Font(root=canvas,family='Arial',size=-sz)
                 canvas.create_text(x*z,y*z,text=value,font=self._fonts[sz],fill=ink,anchor={'start':'w','middle':'center','end':'e'}[anchor])
         canvas.configure(scrollregion=(0,0,grid_w,grid_h))
+        if getattr(self, '_zoom_fonts', None) is not None:
+            self._zoom_fonts.remember(self.zoom, self._fonts.values())
+        if getattr(self, '_viewport_resize', None) is not None:
+            self._viewport_resize.remember(grid_w, grid_h, w*z, h*z)
 
     def _open_node(self,event):
         x,y=self.canvas.canvasx(event.x),self.canvas.canvasy(event.y)

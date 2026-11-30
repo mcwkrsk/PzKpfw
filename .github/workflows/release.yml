@@ -55,6 +55,14 @@ jobs:
           & build\release\runtime\python.exe tools\smoke_gui.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      # Modules of the catalogue (modules/index.json) are attached to the same release.
+      # The archives are deterministic; the step fails if index.json does not match them.
+      - name: Pack modules
+        shell: pwsh
+        run: |
+          python tools/build_modules.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       # The runtime ZIP lies next to the installer, so no download is needed here.
       - name: Install silently, start, uninstall
         shell: pwsh
@@ -95,6 +103,7 @@ jobs:
             dist-installer/PzKpfw-Setup-*.exe
             dist-installer/PzKpfw-runtime-*.zip
             dist-installer/SHA256SUMS.txt
+            dist-modules/*.zip
 
       - name: Attach files to the release
         if: github.event_name == 'release'
@@ -104,3 +113,4 @@ jobs:
             dist-installer/PzKpfw-Setup-*.exe
             dist-installer/PzKpfw-runtime-*.zip
             dist-installer/SHA256SUMS.txt
+            dist-modules/*.zip

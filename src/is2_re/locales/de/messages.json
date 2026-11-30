@@ -1167,5 +1167,13 @@
   "Дерево действий": "Aktionsbaum",
   "Показать или скрыть дерево действий слева от схемы.": "Aktionsbaum links neben dem Diagramm ein- oder ausblenden.",
   "лист": "Blatt",
-  "Резервные копии хранятся в общей папке приложения: {path}. Восстановление текущего файла сначала создаёт rollback-копию.": "Sicherungen liegen im gemeinsamen Ordner der Anwendung: {path}. Beim Wiederherstellen der aktuellen Datei wird zuerst eine Rollback-Kopie erstellt."
+  "Резервные копии хранятся в общей папке приложения: {path}. Восстановление текущего файла сначала создаёт rollback-копию.": "Sicherungen liegen im gemeinsamen Ordner der Anwendung: {path}. Beim Wiederherstellen der aktuellen Datei wird zuerst eine Rollback-Kopie erstellt.",
+  "Эмпирическая": "Empirisch",
+  "Статистическая": "Statistisch",
+  "(без описания)": "(ohne Beschreibung)",
+  "Будут внесены изменения:": "Folgende Änderungen werden vorgenommen:",
+  "Изменение можно отменить через Ctrl+Z.": "Die Änderung lässt sich mit Strg+Z rückgängig machen.",
+  "Изменение не применяется: {error}": "Die Änderung lässt sich nicht anwenden: {error}",
+  "Проверка проекта после изменения:": "Projektprüfung nach der Änderung:",
+  "Скрыть панель": "Leiste ausblenden"
 }

@@ -1,0 +1,281 @@
+"""Modules shipped in modules/: «Проверка по правилам ИС-2» and «ИИ-помощник»,
+plus the core pieces they use (secrets store, module API 1.1.1)."""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+for folder in ("is2_check", "ai_assistant"):
+    path = str(ROOT / "modules" / folder)
+    if path not in sys.path:
+        sys.path.insert(0, path)
+
+from is2_re import secrets_store  # noqa: E402
+from is2_re.coursework import spd_sheet_heads  # noqa: E402
+from is2_re.document import ProjectDocument  # noqa: E402
+from is2_re.specifications import action_code  # noqa: E402
+
+from is2_check.rules import check  # noqa: E402
+from ai_assistant import providers  # noqa: E402
+from ai_assistant.context import describe_project  # noqa: E402
+from ai_assistant.edits import EditError, EditPlan, parse_edit_blocks, strip_edit_blocks  # noqa: E402
+
+SAMPLE = ROOT / "tests" / "data" / "is2_sheets_variant2.is2"
+
+
+def load():
+    return ProjectDocument.from_bytes(SAMPLE.read_bytes())
+
+
+def code_map(doc):
+    return {action_code(n): n.get("id") for n in doc.actions}
+
+
+class CheckRulesTests(unittest.TestCase):
+    def test_clean_course_project_has_no_findings(self):
+        self.assertEqual([f for f in check(load().root) if f.level != "info"], [])
+
+    def test_constructions_and_matrix_rules(self):
+        doc = load()
+        ids = code_map(doc)
+        # A third branch of an alternative and a function used before it is found.
+        doc.add_action("Третья ветвь, b", action_type="0", parent_id=ids["z5.15"])
+        matrix = doc.root.find("./models/primaryModel/matrix")
+        for cell in matrix:
+            if cell.get("e1") == ids["z5.14"] and cell.get("char") == "42":
+                matrix.remove(cell)          # bCalc no longer found…
+                break
+        rules = {(f.level, f.rule) for f in check(doc.root)}
+        self.assertIn(("error", "alt-2"), rules)
+        self.assertIn(("warning", "never-found"), rules)
+
+    def test_found_twice_and_typography(self):
+        doc = load()
+        ids = code_map(doc)
+        matrix = doc.root.find("./models/primaryModel/matrix")
+        import xml.etree.ElementTree as ET
+        ET.SubElement(matrix, "AElement", {"e1": ids["z61"], "e3": "0", "e2": "12", "id": "0", "name": "",
+                                           "char": "42", "power": "1", "type": "4"})   # D1 found twice, z61 two functions
+        doc.update_action(ids["z5.14"], mark="bCalc = F/(delta·sigmaF) (1.13).")
+        found = {f.rule for f in check(doc.root)}
+        self.assertTrue({"found-twice", "one-function", "typography", "mark-style"} <= found)
+
+    def test_sheet_overflow(self):
+        doc = load()
+        ids = code_map(doc)
+        for n in range(5):
+            doc.add_action(f"Лишний блок {n}, b", action_type="0", parent_id=ids["z32"])
+        self.assertIn("seq-6", {f.rule for f in check(doc.root)})
+
+
+class EditPlanTests(unittest.TestCase):
+    REPLY = """Предлагаю:
+```pzkpfw-edit
+{"summary": "K1", "operations": [
+ {"op": "add_param", "sign": "K1", "name": "Коэффициент K1", "group": 9, "object": "Деталь"},
+ {"op": "add", "parent": "z44", "type": "элемент", "name": "Определение K1, K1", "formalization": "Э",
+  "mark": "Определяется специалистом", "position": "start", "id": "$1"},
+ {"op": "link", "block": "$1", "param": "K1", "role": "*"},
+ {"op": "update", "block": "z5.11", "name": "Определение коэффициента угла обхвата, C1"},
+ {"op": "move", "block": "z43", "position": {"after": "z44"}}
+]}
+```
+Готово."""
+
+    def test_parse_describe_apply(self):
+        blocks = parse_edit_blocks(self.REPLY)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(strip_edit_blocks(self.REPLY), "Предлагаю:\n\nГотово.")
+        plan = EditPlan.from_block(blocks[0])
+        self.assertEqual(len(plan.lines), 5)
+        self.assertIn("Новый параметр K1", plan.lines[0])
+        doc = load()
+        heads_before = [doc.action(i).get("name") for i in spd_sheet_heads(doc)]
+        plan.apply(doc)
+        self.assertEqual(doc.validate(deep=True), [])
+        new = next(n for n in doc.actions if n.get("name") == "Определение K1, K1")
+        self.assertEqual(new.get("formalization"), "1")
+        # SPD sheets stay on the same blocks after renumbering.
+        self.assertEqual(sorted(doc.action(i).get("name") for i in spd_sheet_heads(doc)), sorted(heads_before))
+        self.assertEqual([f for f in check(doc.root) if f.level == "error"], [])
+
+    def test_element_parent_becomes_sequence(self):
+        doc = load()
+        plan = EditPlan.from_block({"operations": [
+            {"op": "add", "parent": "z45", "type": "элемент", "name": "Расчет a, a"},
+            {"op": "add", "parent": "z45", "type": "элемент", "name": "Расчет b, b"}]})
+        ident = code_map(doc)["z45"]
+        plan.apply(doc)
+        self.assertEqual(doc.action(ident).get("type"), "2")
+        self.assertEqual(len(doc.sibling_order(ident)), 2)
+
+    def test_bad_reference_is_reported(self):
+        plan = EditPlan.from_block({"operations": [{"op": "delete", "block": "z99"}]})
+        with self.assertRaises(EditError):
+            plan.apply(load())
+        with self.assertRaises(EditError):
+            EditPlan.from_block(parse_edit_blocks("```pzkpfw-edit\n{oops\n```")[0])
+
+
+class ProviderTests(unittest.TestCase):
+    def request(self, key):
+        provider = providers.PROVIDERS[key]
+        req = providers.ChatRequest(provider, "m", "system", [{"role": "user", "content": "hi"}], "KEY")
+        return providers.build_http_request(req, stream=True)
+
+    def test_anthropic_request(self):
+        http = self.request("anthropic")
+        body = json.loads(http.data)
+        self.assertTrue(http.full_url.endswith("/v1/messages"))
+        self.assertEqual(http.get_header("X-api-key"), "KEY")
+        self.assertEqual(body["system"], "system")
+        self.assertTrue(body["stream"])
+
+    def test_openai_request(self):
+        http = self.request("openai")
+        body = json.loads(http.data)
+        self.assertTrue(http.full_url.endswith("/v1/chat/completions"))
+        self.assertEqual(http.get_header("Authorization"), "Bearer KEY")
+        self.assertEqual(body["messages"][0], {"role": "system", "content": "system"})
+
+    def test_stream_events(self):
+        anthropic, openai = providers.PROVIDERS["anthropic"], providers.PROVIDERS["openai"]
+        self.assertEqual(providers.parse_stream_event(
+            anthropic, '{"type":"content_block_delta","delta":{"type":"text_delta","text":"Привет"}}'), "Привет")
+        self.assertIsNone(providers.parse_stream_event(anthropic, '{"type":"message_stop"}'))
+        self.assertEqual(providers.parse_stream_event(openai, '{"choices":[{"delta":{"content":"ok"}}]}'), "ok")
+        self.assertIsNone(providers.parse_stream_event(openai, "[DONE]"))
+        with self.assertRaises(providers.ChatError):
+            providers.parse_stream_event(openai, '{"error":{"message":"bad"}}')
+
+    def test_errors_are_explained(self):
+        self.assertIn("Ключ API не принят", providers.explain_http_error(401, "{}", providers.PROVIDERS["openai"]))
+
+    def test_context_lists_blocks_and_parameters(self):
+        text = describe_project(load(), selected_id=None)
+        self.assertIn("z5.10 | последовательность", text)
+        self.assertIn("bCalc | A5.6", text)
+
+
+class SecretsTests(unittest.TestCase):
+    def test_file_backend_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"PZKPFW_SECRETS": "file", "LOCALAPPDATA": tmp, "XDG_DATA_HOME": tmp}):
+            self.assertEqual(secrets_store.backend(), "file")
+            self.assertIsNone(secrets_store.get_secret("t/key"))
+            secrets_store.set_secret("t/key", "sk-test-1234567890")
+            self.assertEqual(secrets_store.get_secret("t/key"), "sk-test-1234567890")
+            raw = (Path(tmp) / "PzKpfw" / "secrets.json").read_text(encoding="utf-8")
+            self.assertNotIn("sk-test", raw)
+            secrets_store.delete_secret("t/key")
+            self.assertIsNone(secrets_store.get_secret("t/key"))
+        self.assertEqual(secrets_store.mask("sk-ant-api03-abcdefgh1234"), "sk-ant…1234")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows Credential Manager")
+    def test_windows_credential_manager(self):
+        name = "tests/roundtrip"
+        try:
+            secrets_store.set_secret(name, "секрет-123")
+            self.assertEqual(secrets_store.get_secret(name), "секрет-123")
+        finally:
+            secrets_store.delete_secret(name)
+        self.assertIsNone(secrets_store.get_secret(name))
+
+
+class CatalogueTests(unittest.TestCase):
+    def test_index_matches_the_module_folders(self):
+        spec = importlib.util.spec_from_file_location("build_modules", ROOT / "tools" / "build_modules.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(module.main(["--output", tmp]), 0,
+                             "modules/index.json is out of date: run tools/build_modules.py --update")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class ModuleHostTests(unittest.TestCase):
+    """The 1.1.1 module API on the real window: dock panels, selection, preview, background work."""
+
+    def setUp(self):
+        import tkinter as tk
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.tmp.name, "APPDATA": self.tmp.name,
+                                                  "XDG_DATA_HOME": self.tmp.name, "LOCALAPPDATA": self.tmp.name,
+                                                  "PZKPFW_SECRETS": "file"})
+        self.patch.start()
+        try:
+            from is2_re.gui import Is2Studio
+            self.app = Is2Studio()
+        except tk.TclError as exc:
+            self.patch.stop()
+            self.tmp.cleanup()
+            self.skipTest(f"no display: {exc}")
+        self.app.update()
+
+    def tearDown(self):
+        self.app.dirty = False
+        self.app.destroy()
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_panels_preview_and_background(self):
+        from types import SimpleNamespace
+        from is2_re import gui
+        from is2_re.modules import ModuleAPI, InstalledModule, parse_manifest
+        manifest = parse_manifest({"id": "is2-check", "name": "Проверка", "version": "1.0.0",
+                                   "entry": "is2_check:register", "min_app_version": "1.1.1"})
+        module = InstalledModule(manifest, Path(self.tmp.name), True)
+        api = ModuleAPI(self.app, module)
+        import is2_check
+        is2_check.register(api)
+        app = self.app
+        app.doc = load()
+        app._reset_history(saved=True)
+        app.refresh_all()
+        app._set_enabled(True)
+        dock = app.module_dock
+        key = next(iter(dock.panels))
+        self.assertIn(dock.panels[key].button, app._right_group())
+        dock.panels[key].button.invoke()
+        app.update()
+        self.assertTrue(dock.is_open and dock.winfo_ismapped())
+        self.assertLess(dock.winfo_rootx(), app.winfo_rootx() + app.winfo_width())
+        # select_action reveals the block on the diagram
+        ident = code_map(app.doc)["z5.12"]
+        api.select_action(ident)
+        app.update()
+        self.assertEqual(app.course_panel.selected_id, ident)
+        self.assertTrue(app.course_panel.canvas.find_withtag("course-action:" + ident))
+        # preview_change: cancelled → unchanged; confirmed → one undoable edit
+        rename = lambda doc: doc.update_action(ident, name="Новое имя, C2")
+        with mock.patch.object(gui.ChangePreviewDialog, "ask", return_value=False):
+            self.assertFalse(api.preview_change("t", ["x"], rename))
+        self.assertNotEqual(app.doc.action(ident).get("name"), "Новое имя, C2")
+        with mock.patch.object(gui.ChangePreviewDialog, "ask", return_value=True):
+            self.assertTrue(api.preview_change("t", ["x"], rename))
+        self.assertEqual(app.doc.action(ident).get("name"), "Новое имя, C2")
+        app.undo()
+        self.assertNotEqual(app.doc.action(ident).get("name"), "Новое имя, C2")
+        # background work comes back on the Tk thread
+        results = []
+        api.run_in_background(lambda: 6 * 7, results.append)
+        for _ in range(100):
+            app.update()
+            if results:
+                break
+            __import__("time").sleep(0.01)
+        self.assertEqual(results, [42])
+        # secrets are per module
+        api.set_secret("key", "abc123456789")
+        self.assertEqual(secrets_store.get_secret("is2-check/key"), "abc123456789")
+        dock.hide()
+        app.update()
+        self.assertFalse(dock.winfo_ismapped())

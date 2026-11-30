@@ -70,6 +70,8 @@ def renumber_structure(doc: ProjectDocument, *, symbol: str = 'z') -> dict[str, 
     before = staged.validate(deep=True)
     if before:
         raise ValueError(tr('Нельзя перенумеровать некорректный проект: {issues}').format(issues='; '.join(before)))
+    # SPD sheets are stored by code (decStr): keep them on the same actions.
+    heads = spd_sheet_heads(staged)[1:]
     rows = action_tree_rows(staged)
     counters: dict[int, int] = defaultdict(int)
     changes = []
@@ -82,6 +84,7 @@ def renumber_structure(doc: ProjectDocument, *, symbol: str = 'z') -> dict[str, 
         n.set('symbol', values[0]); n.set('level', values[1]); n.set('number', values[2])
         if previous != values:
             changes.append({'id': row.action_id, 'old': previous, 'code': action_code(n)})
+    set_spd_sheet_heads(staged, heads)
     preflight = staged.serialization_preflight()
     if not (preflight['semantic_preserved'] and preflight['writer_idempotent'] and not preflight['validation_issues']):
         raise ValueError(tr('После перенумерации не прошла проверка записи'))
@@ -147,6 +150,23 @@ def spd_sheet_heads(doc: ProjectDocument) -> list[str]:
     heads = [ident for ident, node in nodes_by_id.items() if ident not in roots and action_code(node) in codes]
     order = lambda ident: (_level_number(nodes_by_id[ident]), ident)
     return sorted(roots, key=order)[:1] + sorted(heads, key=order)
+
+
+def set_spd_sheet_heads(doc: ProjectDocument, action_ids) -> bool:
+    """Write the SPD sheet heads back into decStr (by their current codes).
+    Only an existing decStr is changed; returns whether it was found."""
+    from .specifications import action_code
+    existing = {n.get('id', '') for n in doc.actions}
+    codes = [action_code(doc.action(i)) for i in action_ids if i in existing]
+    value = ''.join(code + ';' for code in codes)
+    for module in doc.root.iter('Module'):
+        if module.get('name') == 'PrimaryModelAuto':
+            for param in module.iter('param'):
+                if param.get('decStr') is not None:
+                    if param.get('decStr') != value:
+                        param.set('decStr', value)
+                    return True
+    return False
 
 
 def _is_inline(nodes_by_id, parent: str, child: str) -> bool:

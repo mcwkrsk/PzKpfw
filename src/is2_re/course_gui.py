@@ -20,14 +20,15 @@ from .exports import export_report
 from .specifications import form_html
 from .grid_tree import GridTreeview
 from .ui_layout import FlowRow, SheetStrip
-from .ui_performance import CoalescedCallback, DebouncedCallback, ZOOM_REDRAW_DELAY_MS, preview_scale
+from .ui_performance import (CoalescedCallback, DebouncedCallback, SmoothCanvasScroll, SmoothZoom, ViewportResize,
+                             ZoomFonts, ZOOM_REDRAW_DELAY_MS, preview_scale, redraw_keeping_view)
 from .ui_resources import persistent_menu
 from .focus_view import PackSnapshot, restored_sash_positions
 from .is2_spd_view import build_is2_spd_scene, is2_block_marks, is2_connectors, is2_parameter_marks, is2_spd_svg
 from .ui_theme import BACKGROUND, SURFACE, INK, MUTED, BORDER, PRIMARY, PALE_BLUE, TEAL, PALETTES, load_spd_tree_visible, save_spd_tree_visible
 
 KIND_TEXT = {'0': tr('Элементарное'), '1': tr('Альтернатива'), '2': tr('Последовательность'), '3': tr('Цикл') }
-FORMAL_LABELS = {'0': tr('Аналитическая'), '2': tr('Алгоритмическая')}
+FORMAL_LABELS = {'0': tr('Аналитическая'), '1': tr('Эмпирическая'), '2': tr('Алгоритмическая'), '3': tr('Статистическая')}
 STATUS_LABELS = {'0': tr('Элементарное'), '1': tr('Промежуточное')}
 
 
@@ -100,6 +101,19 @@ def _is2_node_style(selected):
     """Outline colour and line width of a block in the IS-2 view."""
     return ('#128228' if selected else '#202020'), (2 if selected else 1.2)
 
+
+
+def _event_anchor(event):
+    x, y = getattr(event, 'x', None), getattr(event, 'y', None)
+    return (x, y) if isinstance(x, (int, float)) and isinstance(y, (int, float)) else None
+
+
+def _stop_motion(view):
+    """Stop running zoom/scroll animations before the view jumps elsewhere."""
+    for name in ('_smooth_zoom', '_smooth_scroll'):
+        motion = getattr(view, name, None)
+        if motion is not None:
+            motion.stop()
 
 class CourseworkPanel(ttk.Frame):
     """End-to-end editor for structure, properties, parameters and print views."""
@@ -254,8 +268,14 @@ class CourseworkPanel(ttk.Frame):
         sy.grid(row=0, column=1, sticky='ns'); sx.grid(row=1, column=0, sticky='ew')
         center.columnconfigure(0, weight=1); center.rowconfigure(0, weight=1)
         self._resize_redraw = CoalescedCallback(self.canvas, self._draw)
-        self._zoom_redraw = DebouncedCallback(self.canvas, self._draw, interval_ms=ZOOM_REDRAW_DELAY_MS)
-        self.canvas.bind('<Configure>', self._resize_redraw.request)
+        self._zoom_fonts = ZoomFonts()
+        self._zoom_redraw = DebouncedCallback(self.canvas, lambda: redraw_keeping_view(self.canvas, self._draw),
+                                              interval_ms=ZOOM_REDRAW_DELAY_MS)
+        self._smooth_zoom = SmoothZoom(self.canvas, lambda: self.zoom, lambda value: setattr(self, 'zoom', value),
+                                       self._preview_zoom, self._zoom_redraw.request)
+        self._smooth_scroll = SmoothCanvasScroll(self.canvas)
+        self._viewport_resize = ViewportResize(self.canvas, self._resize_redraw)
+        self.canvas.bind('<Configure>', self._viewport_resize)
         # Redraws requested while the scheme is hidden run when it is shown.
         self._draw_pending = False
         self.canvas.bind('<Map>', self._draw_if_pending, add='+')
@@ -265,8 +285,8 @@ class CourseworkPanel(ttk.Frame):
         self.canvas.bind('<ButtonPress-2>', lambda e: self.canvas.scan_mark(e.x, e.y))
         self.canvas.bind('<B2-Motion>', lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
         self.canvas.bind('<Control-MouseWheel>', self._wheel)
-        self.canvas.bind('<Control-Button-4>', lambda _event: self._zoom(1.08))
-        self.canvas.bind('<Control-Button-5>', lambda _event: self._zoom(1/1.08))
+        self.canvas.bind('<Control-Button-4>', lambda event: self._zoom(1.08, (event.x, event.y)))
+        self.canvas.bind('<Control-Button-5>', lambda event: self._zoom(1/1.08, (event.x, event.y)))
         self.canvas.bind('<Control-Key-0>', lambda _event: self._fit_scene())
         self.canvas.bind('<F2>', lambda _event: self._focus_name())
         self._canvas_help = ttk.Label(center, text=tr('ЛКМ — выбрать · двойной щелчок — открыть лист · Ctrl + колесо — масштаб · Ctrl + 0 — вписать · средняя кнопка — перемещение'),
@@ -449,6 +469,7 @@ class CourseworkPanel(ttk.Frame):
         self.canvas.update_idletasks()
         width = max(240, self.canvas.winfo_width() - 32)
         height = max(200, self.canvas.winfo_height() - 32)
+        _stop_motion(self)
         self.zoom = max(0.25, min(1.6, width / max(1, scene.width),
                                        height / max(1, scene.height)))
         self._draw()
@@ -755,6 +776,8 @@ class CourseworkPanel(ttk.Frame):
                     colored['stroke'].append(canvas.create_text(tx,bottom,anchor=anchor,text=fitted[0],fill=color,font=small_font,tags=tags))
         self._remember_selection_items('is2', False, {node.ident: node.kind for node in scene.nodes}, selection_items)
         canvas.configure(scrollregion=(0,0,width,height))
+        if getattr(self, '_zoom_fonts', None) is not None:
+            self._zoom_fonts.remember(self.zoom, getattr(self, '_scene_fonts', ()) if show_labels else ())
         title = tr('Общая схема') if self.focus_id is None else action_code(self.doc.action(self.focus_id))
         self.mode_label.configure(text=tr('Вид ИС-2 · {title} · {zoom}%').format(title=title, zoom=round(z*100)))
 
@@ -804,6 +827,8 @@ class CourseworkPanel(ttk.Frame):
     def _draw(self):
         canvas = self.canvas
         self._draw_pending = False
+        if getattr(self, '_viewport_resize', None) is not None:
+            self._viewport_resize.drawn = None
         self._selection_state = None
         canvas.delete('all')
         dark = self.app.theme_name.get() == 'dark'
@@ -923,6 +948,10 @@ class CourseworkPanel(ttk.Frame):
                                            text=number, fill=ink, font=small_font, tags=tags)
         self._remember_selection_items('course', dark, {node.ident: node.kind for node in scene.nodes}, selection_items)
         canvas.configure(scrollregion=(0, 0, grid_width, grid_height))
+        if getattr(self, '_zoom_fonts', None) is not None:
+            self._zoom_fonts.remember(self.zoom, getattr(self, '_scene_fonts', ()) if show_labels else ())
+        if getattr(self, '_viewport_resize', None) is not None:
+            self._viewport_resize.remember(grid_width, grid_height, scene.width * s, scene.height * s)
         title = tr('Весь проект') if self.focus_id is None else action_code(self.doc.action(self.focus_id))
         scope = (tr('лист') if self.depth_limit == SPD_SHEET_DEPTH else
                  tr('глубина 2 + выходы альтернатив') if self.depth_limit == 2 else tr('вся структура'))
@@ -964,7 +993,7 @@ class CourseworkPanel(ttk.Frame):
         self._canvas_select(event)
         self._focus_scene()
 
-    def _zoom(self, scale):
+    def _zoom(self, scale, anchor=None):
         old = self.zoom
         self.zoom = max(0.25, min(2.5, self.zoom*scale))
         if self.zoom == old:
@@ -972,15 +1001,19 @@ class CourseworkPanel(ttk.Frame):
         if self.doc is None:
             self._resize_redraw.request()
             return
-        # Wheel zoom: scale the current picture at once, redraw it properly
-        # once the wheel stops, instead of a full redraw for every step.
-        preview_scale(self.canvas, self.zoom / old)
-        self._zoom_redraw.request()
+        # Animated: the picture glides to the new scale (cheap canvas.scale per
+        # frame, text follows through the shared fonts); one real redraw at the end.
+        target, self.zoom = self.zoom, old
+        self._smooth_zoom.by(target / old, anchor)
+
+    def _preview_zoom(self, factor, anchor):
+        preview_scale(self.canvas, factor, anchor)
+        self._zoom_fonts.preview(self.zoom)
 
     def _wheel(self, event):
         if event.delta:
             steps = event.delta / 120 if self.canvas.tk.call('tk', 'windowingsystem') == 'win32' else event.delta
-            self._zoom(1.08 ** steps)
+            self._zoom(1.08 ** steps, _event_anchor(event))
         return 'break'
 
     def _view_state(self):
@@ -1013,6 +1046,7 @@ class CourseworkPanel(ttk.Frame):
             focus, depth, zoom, xview, yview = self._navigation_history.pop()
             if focus is not None and focus not in ids:
                 continue
+            _stop_motion(self)
             self.focus_id, self.depth_limit, self.zoom = focus, depth, zoom
             self._draw()
             self.canvas.xview_moveto(xview)

@@ -1,4 +1,31 @@
 {
   "format_version": 1,
-  "modules": []
+  "modules": [
+    {
+      "id": "ai-assistant",
+      "name": "ИИ-помощник",
+      "version": "1.0.0",
+      "min_app_version": "1.1.1",
+      "entry": "ai_assistant:register",
+      "description": "Чат с ИИ справа от схемы: видит открытый проект, отвечает на вопросы по ИС-2 и курсовой, проверяет декомпозицию и предлагает правки, которые применяются только после вашего подтверждения. Работает с Claude, OpenAI и любым OpenAI-совместимым сервисом (DeepSeek, OpenRouter, Ollama). Нужен свой ключ API.",
+      "author": "PzKpfw contributors",
+      "requirements": [],
+      "sha256": "f97542ecc2ea796cda35450c6cbafc11b155f73e87dbb3e4b481647b0a34f218",
+      "size": 66065,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.1.1/ai-assistant-1.0.0.zip"
+    },
+    {
+      "id": "is2-check",
+      "name": "Проверка по правилам ИС-2",
+      "version": "1.0.0",
+      "min_app_version": "1.1.1",
+      "entry": "is2_check:register",
+      "description": "Проверяет проект по правилам ИС-2 и курсовой: конструкции, листы 6×6, функции и аргументы в матрице, параметры и объекты, имена и примечания. Двойной щелчок по замечанию показывает блок на схеме.",
+      "author": "PzKpfw contributors",
+      "requirements": [],
+      "sha256": "8afa9a5f684d8daf99e97a336dbd6b506d21460b412f05bb2e668750f2f4de93",
+      "size": 32710,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.1.1/is2-check-1.0.0.zip"
+    }
+  ]
 }

@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import __version__
 from . import installation, modules
 from .i18n import tr
-from .ui_theme import apply_theme
+from .ui_theme import apply_theme, scaled_size
 
 POLL_MS = 100
 
@@ -177,7 +177,7 @@ class ModulesDialog(tk.Toplevel):
         super().__init__(app)
         self.app = app
         self.title(tr("Модули PzKpfw"))
-        self.geometry("820x520")
+        self.geometry(scaled_size(self, "820x520"))
         self.transient(app)
         self.catalogue: list[modules.CatalogueEntry] = []
         self.catalogue_error = ""

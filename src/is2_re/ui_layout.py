@@ -117,6 +117,8 @@ class SideMenu(ttk.Frame):
 
     def __init__(self, root, *, anchor_widget, toggle_widget=None, title='', on_open=None, on_close=None):
         super().__init__(root, style='Sidebar.TFrame')
+        from .ui_theme import ui_scale
+        self.WIDTH = round(type(self).WIDTH * ui_scale(root))   # same physical width at 150 %
         self.on_open, self.on_close = on_open, on_close
         self.root = root
         self.anchor_widget = anchor_widget          # the panel starts below this widget
@@ -144,7 +146,6 @@ class SideMenu(ttk.Frame):
         self._edge = ttk.Frame(self, style='SidebarSeparator.TFrame', width=1)
         self._edge.place(relx=1.0, x=-1, y=0, relheight=1.0, width=1)
         self.bind('<Escape>', lambda _e: self.close(), add='+')
-        root.bind('<Configure>', self._follow_root, add='+')
         root.bind_all('<Button-1>', self._click_anywhere, add='+')
 
     # ---- content
@@ -187,30 +188,47 @@ class SideMenu(ttk.Frame):
         self.is_open = True
         if self.on_open is not None:
             self.on_open()
+        self._x = -self.WIDTH
         self._place()
         self.lift()
         self.focus_set()
+        self._slide().to(0)          # slides in from the left edge
 
     def close(self):
         if not self.is_open:
             return
         self.is_open = False
-        self.place_forget()
+        self._slide().to(-self.WIDTH)
         if self.on_close is not None:
             self.on_close()
+
+    def _slide(self):
+        from .ui_performance import Glide
+        if getattr(self, '_glide', None) is None:
+            self._glide = Glide(self, lambda: self._x, self._set_x, fraction=0.42, epsilon=1.0,
+                                on_done=self._slide_done)
+        return self._glide
+
+    def _set_x(self, value):
+        self._x = value
+        try:
+            self.place_configure(x=round(value))
+        except tk.TclError:
+            pass
+
+    def _slide_done(self):
+        if not self.is_open:
+            self.place_forget()
 
     def _place(self):
         try:
             top = self.anchor_widget.winfo_rooty() - self.root.winfo_rooty()
         except tk.TclError:
             top = 0
-        height = max(100, self.root.winfo_height() - top)
-        self.place(in_=self.root, x=0, y=top, width=self.WIDTH, height=height)
+        # relheight follows the window by itself: no <Configure> binding on the
+        # root (that would run for every widget of the window on each resize).
+        self.place(in_=self.root, x=round(getattr(self, '_x', 0)), y=top, width=self.WIDTH, relheight=1.0, height=-top)
         self._update_scroll()
-
-    def _follow_root(self, event):
-        if self.is_open and event.widget is self.root:
-            self._place()
 
     def _update_scroll(self, _event=None):
         self._canvas.configure(scrollregion=self._canvas.bbox('all') or (0, 0, 0, 0))
@@ -303,20 +321,35 @@ class SheetStrip(ttk.Frame):
             self._right.pack_forget()
             self._canvas.xview_moveto(0)
 
+    def _glide(self):
+        from .ui_performance import Glide
+        if getattr(self, '_x_glide', None) is None:
+            self._x_glide = Glide(self._canvas, lambda: self._canvas.canvasx(0), self._move_to,
+                                  bounds=lambda: (0, max(0, self._inner.winfo_reqwidth() - self._canvas.winfo_width())))
+        return self._x_glide
+
+    def _move_to(self, x):
+        total = max(1, self._inner.winfo_reqwidth())
+        self._canvas.xview_moveto(max(0.0, x / total))
+
     def _scroll(self, direction):
-        self._canvas.xview_scroll(direction * 5, 'units')
+        self._glide().by(direction * max(120, self._canvas.winfo_width() * 0.6))
 
     def _wheel(self, event):
-        self._canvas.xview_scroll(-1 if event.delta > 0 else 1, 'units')
+        from .ui_performance import wheel_notches
+        notches = wheel_notches(event)
+        if notches:
+            self._glide().by(-notches * 90)
         return 'break'
 
     def _see(self, button):
         try:
-            total = max(1, self._inner.winfo_reqwidth())
-            view = self._canvas.winfo_width()
             x = button.winfo_x()
-            first, last = self._canvas.xview()
-            if x < first * total or x + button.winfo_width() > last * total:
-                self._canvas.xview_moveto(max(0, (x - 20) / total))
+            left = self._canvas.canvasx(0)
+            view = self._canvas.winfo_width()
+            if x < left:
+                self._glide().to(max(0, x - 20))
+            elif x + button.winfo_width() > left + view:
+                self._glide().to(x + button.winfo_width() + 20 - view)
         except tk.TclError:
             pass

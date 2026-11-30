@@ -1,5 +1,7 @@
 """Reference-inspired light and dark themes for the Tk desktop UI."""
 from __future__ import annotations
+
+import sys
 import json
 import os
 from pathlib import Path
@@ -256,3 +258,47 @@ def apply_theme(root: tk.Tk, name: str = 'dark') -> None:
                     pass
             visit(child)
     visit(root)
+
+
+# ---- high-DPI screens (Windows 125 % / 150 % …) -------------------------------------------------
+def enable_windows_dpi_awareness() -> None:
+    """Tell Windows that PzKpfw draws for the real screen DPI. Without it
+    Windows renders the window at 96 DPI and stretches the bitmap, which makes
+    every font blurry and resizing sluggish. Must run before the Tk root exists."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)      # system DPI aware
+        except (AttributeError, OSError):
+            ctypes.windll.user32.SetProcessDPIAware()           # Windows 7 / 8
+    except Exception:
+        pass
+
+
+def ui_scale(widget) -> float:
+    """Screen scale relative to 96 DPI (1.0 at 100 %, 1.5 at 150 %); 1.0 off Windows."""
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        return max(1.0, min(3.0, widget.winfo_fpixels("1i") / 96.0))
+    except Exception:
+        return 1.0
+
+
+def scaled_size(widget, size: str) -> str:
+    """'1320x820' at 100 % → the same physical size at the current scale, never
+    larger than the screen."""
+    width, height = (int(v) for v in size.split("x"))
+    factor = ui_scale(widget)
+    try:
+        max_w, max_h = int(widget.winfo_screenwidth() * 0.95), int(widget.winfo_screenheight() * 0.9)
+    except Exception:
+        max_w = max_h = 10**6
+    return f"{min(max_w, round(width * factor))}x{min(max_h, round(height * factor))}"
+
+
+def scaled_pair(widget, width: int, height: int) -> tuple[int, int]:
+    w, h = (int(v) for v in scaled_size(widget, f"{width}x{height}").split("x"))
+    return w, h
