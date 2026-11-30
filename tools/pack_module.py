@@ -41,6 +41,11 @@ def pack(folder: Path, output: Path) -> tuple[Path, dict]:
         for path in files:
             info = zipfile.ZipInfo(path.relative_to(folder).as_posix(), FIXED_TIME)
             info.compress_type = zipfile.ZIP_STORED
+            # ZipInfo records the packing OS (0 on Windows, 3 elsewhere) in every
+            # header; fix it, or the SHA-256 differs between Windows and Linux.
+            info.create_system = 3
+            info.create_version = 20
+            info.extract_version = 20
             info.external_attr = 0o644 << 16
             data = path.read_bytes()
             if path.suffix.lower() in TEXT_SUFFIXES:

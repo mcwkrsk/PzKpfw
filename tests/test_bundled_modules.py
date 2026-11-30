@@ -196,6 +196,17 @@ class CatalogueTests(unittest.TestCase):
             self.assertEqual(module.main(["--output", tmp]), 0,
                              "modules/index.json is out of date: run tools/build_modules.py --update")
 
+    def test_archives_do_not_depend_on_the_operating_system(self):
+        # zipfile writes the packing OS into the headers; Windows and Linux must give the same bytes.
+        spec = importlib.util.spec_from_file_location("pack_module", ROOT / "tools" / "pack_module.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        digests = set()
+        for platform in ("win32", "linux"):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, "platform", platform):
+                digests.add(module.pack(ROOT / "modules" / "is2_check", Path(tmp))[1]["sha256"])
+        self.assertEqual(len(digests), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
