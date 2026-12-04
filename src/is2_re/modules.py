@@ -56,6 +56,7 @@ class ModuleManifest:
     description: str = ""
     author: str = ""
     requirements: tuple[str, ...] = ()
+    toolkits: tuple[str, ...] = ("tk",)     # interfaces the module can build its UI in
 
     @property
     def package(self) -> str:
@@ -93,8 +94,11 @@ def parse_manifest(data) -> ModuleManifest:
     requirements = data.get("requirements") or []
     if not isinstance(requirements, list) or not all(isinstance(r, str) and r.strip() and not r.strip().startswith("-") for r in requirements):
         raise ModuleError(f"{ident}: requirements must be a list of package names")
+    toolkits = data.get("toolkits") or ["tk"]
+    if not isinstance(toolkits, list) or not all(t in ("tk", "qt") for t in toolkits):
+        raise ModuleError(f"{ident}: toolkits must be a list of 'tk' and 'qt'")
     return ModuleManifest(ident, name, version, entry, min_app, str(data.get("description") or ""),
-                          str(data.get("author") or ""), tuple(r.strip() for r in requirements))
+                          str(data.get("author") or ""), tuple(r.strip() for r in requirements), tuple(toolkits))
 
 
 @dataclass(frozen=True)
@@ -290,6 +294,90 @@ def uninstall(module_id: str, root: Path | None = None) -> None:
     set_enabled(module_id, True, root)
 
 
+UPDATE_FOR_INTERFACE = "this version does not support the new interface; update the module"
+
+
+def needs_interface_update(module: InstalledModule) -> bool:
+    return module.error == UPDATE_FOR_INTERFACE
+
+
+def source_module_folders() -> dict[str, Path]:
+    """Module folders shipped next to the sources (running from the repository): id -> folder."""
+    root = Path(__file__).resolve().parents[2] / "modules"
+    found = {}
+    if root.is_dir():
+        for folder in sorted(root.iterdir()):
+            try:
+                manifest = parse_manifest(json.loads((folder / MANIFEST).read_text(encoding="utf-8")))
+            except (OSError, ValueError, ModuleError):
+                continue
+            found[manifest.id] = folder
+    return found
+
+
+def install_folder(folder: Path, root: Path | None = None) -> ModuleManifest:
+    """Install a module from an unpacked folder (module.json + package)."""
+    import tempfile
+    manifest = parse_manifest(json.loads((Path(folder) / MANIFEST).read_text(encoding="utf-8")))
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / f"{manifest.id}.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            for path in sorted(Path(folder).rglob("*")):
+                if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                    zf.write(path, path.relative_to(folder).as_posix())
+        return install_archive(archive, root, expected_id=manifest.id)
+
+
+def refresh_from_sources(root: Path | None = None) -> list[str]:
+    """Running from the repository: install module copies there that are newer than the installed ones.
+
+    Returns the names of updated modules. Errors are skipped: the installed copy stays."""
+    updated = []
+    installed = {m.manifest.id: m for m in installed_modules(root)}
+    for ident, folder in source_module_folders().items():
+        current = installed.get(ident)
+        if current is None:
+            continue
+        try:
+            manifest = parse_manifest(json.loads((folder / MANIFEST).read_text(encoding="utf-8")))
+            if manifest.compatible and is_newer(manifest.version, current.manifest.version):
+                install_folder(folder, root)
+                updated.append(manifest.name)
+        except (OSError, ValueError, ModuleError):
+            continue
+    return updated
+
+
+def update_for_interface(module_ids, toolkit: str, root: Path | None = None) -> dict[str, str]:
+    """Bring modules that cannot build a `toolkit` UI up to a version that can.
+
+    Uses the copy next to the sources when there is one, otherwise the catalogue.
+    Returns id -> '' on success or an error text."""
+    results = {}
+    local = source_module_folders()
+    catalogue = None
+    for ident in module_ids:
+        try:
+            folder = local.get(ident)
+            if folder is not None:
+                manifest = parse_manifest(json.loads((folder / MANIFEST).read_text(encoding="utf-8")))
+                if toolkit in manifest.toolkits and manifest.compatible:
+                    install_folder(folder, root)
+                    results[ident] = ""
+                    continue
+            if catalogue is None:
+                catalogue = {e.manifest.id: e for e in fetch_catalogue()}
+            entry = catalogue.get(ident)
+            if entry is None or toolkit not in entry.manifest.toolkits or not entry.manifest.compatible:
+                results[ident] = "no suitable version in the catalogue yet"
+                continue
+            install_from_catalogue(entry, root)
+            results[ident] = ""
+        except Exception as exc:  # network, archive or disk problem
+            results[ident] = f"{type(exc).__name__}: {exc}"
+    return results
+
+
 def available_updates(installed: list[InstalledModule], catalogue: list[CatalogueEntry]) -> dict[str, CatalogueEntry]:
     current = {m.manifest.id: m.manifest.version for m in installed if not m.error}
     return {e.manifest.id: e for e in catalogue
@@ -368,6 +456,12 @@ class ModuleAPI:
         failed(exception) then run on the Tk thread."""
         self._host.module_run_background(work, done, failed)
 
+    @property
+    def toolkit(self) -> str:
+        """'qt' in the main interface (1.2.0+), 'tk' in the classic one:
+        side panels receive a QWidget or a ttk.Frame accordingly."""
+        return getattr(self._host, "module_toolkit", "tk")
+
     def selected_action(self):
         """ID of the action selected in «Формирование СПД», or None."""
         return self._host.module_selected_action()
@@ -414,6 +508,11 @@ def load_modules(host, modules: list[InstalledModule]) -> list[InstalledModule]:
         manifest = module.manifest
         if not manifest.compatible:
             module.error = f"needs PzKpfw {manifest.min_app_version} or newer"
+            continue
+        toolkit = getattr(host, "module_toolkit", "tk")
+        toolkit = toolkit if toolkit in ("tk", "qt") else "tk"
+        if toolkit not in manifest.toolkits:
+            module.error = UPDATE_FOR_INTERFACE
             continue
         existing = sys.modules.get(manifest.package)
         foreign = existing is not None and not str(getattr(existing, "__file__", "") or "").startswith(str(module.path))

@@ -27,7 +27,7 @@ def main() -> int:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PzKpfw.Editor")
         except Exception:
             pass
-    from is2_re.gui import main as run
+    from is2_re.app import main as run   # Qt interface; --classic for the Tk one
     return run(sys.argv[1:])
 
 

@@ -1,11 +1,17 @@
 """Portable per-project editor state stored outside native IS-2 XML.
 
-The sidecar ``<project>.pzkpfw-view.json`` stores only presentation state:
-node coordinates/zoom, active notebook page, selections, window geometry and
-search/filter text. Schema v1/v2 sidecars are migrated in memory to v3.
+The sidecar stores only presentation state: node coordinates/zoom, active
+notebook page, selections, window geometry and search/filter text. Schema
+v1/v2 sidecars are migrated in memory to v3.
+
+Since 1.1.1 the sidecar lives in the program's data folder
+(``%LOCALAPPDATA%\\PzKpfw\\view-state\\<file>-<path hash>.json``), not next to
+the project. A ``<project>.pzkpfw-view.json`` written by older versions is
+still read, and removed once the state has been saved in the new place.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -31,9 +37,23 @@ class ViewStateError(ValueError):
     """A sidecar exists but cannot be safely interpreted."""
 
 
-def sidecar_path(project_path: str | Path) -> Path:
+def legacy_sidecar_path(project_path: str | Path) -> Path:
+    """Where versions before 1.1.1 kept the state: beside the project."""
     path = Path(project_path)
     return path.with_name(path.name + ".pzkpfw-view.json")
+
+
+def sidecar_path(project_path: str | Path) -> Path:
+    """The state file of a project in the program's data folder."""
+    from .installation import data_dir
+    path = Path(project_path).expanduser()
+    try:
+        path = path.resolve()
+    except OSError:
+        path = path.absolute()
+    key = str(path).casefold() if os.name == "nt" else str(path)
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    return data_dir() / "view-state" / f"{path.name}-{digest}.json"
 
 
 def _finite_coordinate(value: object) -> float:
@@ -140,6 +160,8 @@ def normalize_view_state(data: object, *, valid_keys: set[str] | None = None) ->
 def load_view_state(project_path: str | Path, *, valid_keys: set[str] | None = None) -> dict:
     target = sidecar_path(project_path)
     if not target.exists():
+        target = legacy_sidecar_path(project_path)
+    if not target.exists():
         return _default_state()
     try:
         size = target.stat().st_size
@@ -190,4 +212,11 @@ def save_view_state(
         except FileNotFoundError:
             pass
         raise
+    # The state now lives in the data folder: drop the old file beside the project.
+    legacy = legacy_sidecar_path(project_path)
+    try:
+        if legacy.is_file() and legacy.stat().st_size <= MAX_SIDECAR_BYTES:
+            os.unlink(legacy)
+    except OSError:
+        pass
     return target

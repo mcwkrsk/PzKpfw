@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import __version__
 from . import installation, modules
 from .i18n import tr
-from .ui_theme import apply_theme, scaled_size
+from .ui_theme import apply_theme, scaled_pair, scaled_size
 
 POLL_MS = 100
 
@@ -184,22 +184,13 @@ class ModulesDialog(tk.Toplevel):
         self._task = None
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=tr("Модули выполняют код на вашем компьютере. Устанавливайте только модули из каталога PzKpfw или от авторов, которым доверяете."),
-                  wraplength=780, justify="left", style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
-        columns = ("name", "version", "state")
-        self.tree = ttk.Treeview(body, columns=columns, show="headings", selectmode="browse")
-        for column, label, width in (("name", tr("Название"), 420), ("version", tr("Версия"), 120), ("state", tr("Состояние"), 220)):
-            self.tree.heading(column, text=label)
-            self.tree.column(column, width=width, anchor="w")
-        self.tree.pack(fill="both", expand=True)
-        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_buttons())
-        self.description = tk.StringVar()
-        ttk.Label(body, textvariable=self.description, wraplength=780, justify="left").pack(anchor="w", pady=(8, 0))
-        self.status = tk.StringVar()
-        ttk.Label(body, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
-        self.progress = ttk.Progressbar(body, mode="determinate", maximum=100)
+        intro = ttk.Label(body, text=tr("Модули выполняют код на вашем компьютере. Устанавливайте только модули из каталога PzKpfw или от авторов, которым доверяете."),
+                          wraplength=780, justify="left", style="Muted.TLabel")
+        intro.pack(side="top", anchor="w", pady=(0, 8))
+        # Buttons and the description are packed from the bottom first, so a long
+        # description makes the list shorter instead of pushing the buttons out.
         bar = ttk.Frame(body)
-        bar.pack(fill="x", pady=(10, 0))
+        bar.pack(side="bottom", fill="x", pady=(10, 0))
         self.install_button = ttk.Button(bar, text=tr("Установить"), command=self._install)
         self.remove_button = ttk.Button(bar, text=tr("Удалить"), command=self._remove)
         self.toggle_button = ttk.Button(bar, text=tr("Выключить"), command=self._toggle)
@@ -208,6 +199,28 @@ class ModulesDialog(tk.Toplevel):
         ttk.Button(bar, text=tr("Закрыть"), command=self.destroy).pack(side="right")
         ttk.Button(bar, text=tr("Обновить список"), command=self._load_catalogue).pack(side="right", padx=6)
         ttk.Button(bar, text=tr("Установить из файла…"), command=self._install_file).pack(side="right")
+        info = ttk.Frame(body)
+        info.pack(side="bottom", fill="x")
+        self.description = tk.StringVar()
+        description = ttk.Label(info, textvariable=self.description, wraplength=780, justify="left")
+        description.pack(anchor="w", pady=(8, 0))
+        self.status = tk.StringVar()
+        ttk.Label(info, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+        self.progress = ttk.Progressbar(info, mode="determinate", maximum=100)
+        columns = ("name", "version", "state")
+        self.tree = ttk.Treeview(body, columns=columns, show="headings", selectmode="browse", height=6)
+        for column, label, width in (("name", tr("Название"), 420), ("version", tr("Версия"), 120), ("state", tr("Состояние"), 220)):
+            self.tree.heading(column, text=label)
+            self.tree.column(column, width=width, anchor="w")
+        self.tree.pack(side="top", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_buttons())
+
+        def rewrap(event):
+            width = max(300, event.width - 4)
+            intro.configure(wraplength=width)
+            description.configure(wraplength=width)
+        body.bind("<Configure>", rewrap, add="+")
+        self.minsize(*scaled_pair(self, 640, 400))
         self.bind("<Escape>", lambda _e: self.destroy())
         apply_theme(app, app.theme_name.get())
         self._fill()

@@ -4,28 +4,36 @@
     {
       "id": "ai-assistant",
       "name": "ИИ-помощник",
-      "version": "1.0.0",
+      "version": "1.2.1",
       "min_app_version": "1.1.1",
       "entry": "ai_assistant:register",
       "description": "Чат с ИИ справа от схемы: видит открытый проект, отвечает на вопросы по ИС-2 и курсовой, проверяет декомпозицию и предлагает правки, которые применяются только после вашего подтверждения. Работает с Claude, OpenAI и любым OpenAI-совместимым сервисом (DeepSeek, OpenRouter, Ollama). Нужен свой ключ API.",
       "author": "PzKpfw contributors",
       "requirements": [],
-      "sha256": "f97542ecc2ea796cda35450c6cbafc11b155f73e87dbb3e4b481647b0a34f218",
-      "size": 66065,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.1.1/ai-assistant-1.0.0.zip"
+      "toolkits": [
+        "qt",
+        "tk"
+      ],
+      "sha256": "06cc11cbc7402757c81855c2bbda88f04f8ce2cbfc272bc56a8cb3b2985b1842",
+      "size": 107051,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.2.0/ai-assistant-1.2.1.zip"
     },
     {
       "id": "is2-check",
       "name": "Проверка по правилам ИС-2",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "min_app_version": "1.1.1",
       "entry": "is2_check:register",
       "description": "Проверяет проект по правилам ИС-2 и курсовой: конструкции, листы 6×6, функции и аргументы в матрице, параметры и объекты, имена и примечания. Двойной щелчок по замечанию показывает блок на схеме.",
       "author": "PzKpfw contributors",
       "requirements": [],
-      "sha256": "8afa9a5f684d8daf99e97a336dbd6b506d21460b412f05bb2e668750f2f4de93",
-      "size": 32710,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.1.1/is2-check-1.0.0.zip"
+      "toolkits": [
+        "qt",
+        "tk"
+      ],
+      "sha256": "dd28282c10df184e4161f4afb9ac623371214874027c9fc4fc075939eec9f30c",
+      "size": 38097,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.2.0/is2-check-1.1.0.zip"
     }
   ]
 }

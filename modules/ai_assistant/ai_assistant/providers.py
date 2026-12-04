@@ -7,6 +7,7 @@ text pieces as the answer arrives (server-sent events).
 from __future__ import annotations
 
 import json
+import re
 import socket
 import ssl
 import urllib.error
@@ -164,6 +165,24 @@ def _error_text(error) -> str:
     return str(error)
 
 
+def key_problem(service: str, key: str, base_url: str = "") -> str:
+    """A hint when the key obviously belongs to another service ('' when it looks fine)."""
+    key = key.strip()
+    if service == "anthropic" and key and not key.startswith("sk-ant-"):
+        if key.startswith("sk-or-"):
+            return "Это ключ OpenRouter: выберите «Другой сервис» → OpenRouter."
+        return ("Это не ключ Anthropic: ключи Claude начинаются с «sk-ant-». "
+                "Ключ вида «sk-…» выдают OpenAI или сервисы-посредники — выберите «ChatGPT (OpenAI)» "
+                "или «Другой сервис» с адресом того сайта, где вы получили ключ.")
+    if service == "openai" and key.startswith("sk-ant-"):
+        return "Это ключ Anthropic: выберите «Claude»."
+    if service == "openai" and key.startswith("sk-or-"):
+        return "Это ключ OpenRouter: выберите «Другой сервис» → OpenRouter."
+    if service == "compatible" and key.startswith("sk-ant-"):
+        return "Это ключ Anthropic: выберите «Claude»."
+    return ""
+
+
 def explain_http_error(status: int, body: str, provider: Provider) -> str:
     detail = ""
     try:
@@ -172,7 +191,8 @@ def explain_http_error(status: int, body: str, provider: Provider) -> str:
     except ValueError:
         detail = body.strip()[:300]
     if status == 401:
-        return "Ключ API не принят (401). Проверьте ключ в настройках помощника."
+        return ("Ключ API не принят (401): сервис его не знает. Проверьте, что ключ скопирован целиком, "
+                "не отозван и выдан именно этим сервисом." + (f"\n{detail}" if detail else ""))
     if status == 403:
         return "Доступ запрещён (403): у ключа нет прав на эту модель или сервис недоступен из вашей страны." + (f"\n{detail}" if detail else "")
     if status == 404:
@@ -235,3 +255,158 @@ def stream_chat(req: ChatRequest, cancelled=lambda: False):
                 yield piece
     finally:
         response.close()
+
+
+# ---- connecting by key alone ------------------------------------------------------------------------
+
+@dataclass
+class Detected:
+    """Where a key works: the service, its address and the models the key may use."""
+    provider: Provider
+    base_url: str                 # '' for the service's own address
+    models: list[str]
+    title: str                    # for the user: "OpenAI", "example.site" …
+
+
+_KEY_RE = re.compile(r"(?<![A-Za-z0-9_-])((?:sk-|gsk_|xai-|AIza)[A-Za-z0-9_\-]{16,})")
+_URL_RE = re.compile(r"https?://[^\s\"'<>«»]+")
+
+
+def parse_credentials(text: str) -> tuple[str, str]:
+    """Key and service address from what the user pasted: a bare key or a whole seller message.
+
+    The address is the OpenAI-compatible one when the message lists several
+    ("OpenAI Base URL: …/v1"); pages like a balance portal are skipped."""
+    text = text or ""
+    key_match = _KEY_RE.search(text)
+    key = key_match.group(1) if key_match else (text.strip() if text.strip() and " " not in text.strip() else "")
+    best, best_score = "", -1
+    for line in text.splitlines() or [text]:
+        for url in _URL_RE.findall(line):
+            url = url.rstrip(".,;)")
+            lower, label = url.lower(), line.lower()
+            if "#" in url or "/portal" in lower or "/dashboard" in lower or "t.me/" in lower:
+                continue
+            score = 1
+            if lower.rstrip("/").endswith("/v1"):
+                score += 2
+            if "openai" in label:
+                score += 3
+            if "anthropic" in label:
+                score += 1
+            if score > best_score:
+                best, best_score = url.rstrip("/"), score
+    return key, best
+
+
+def _service_name(url: str) -> str:
+    host = re.sub(r"^https?://", "", url).split("/")[0]
+    return host or url
+
+
+def _candidates(key: str, base_url: str):
+    """(provider, base_url, title) to try in order."""
+    base = base_url.strip().rstrip("/")
+    compatible = PROVIDERS["compatible"]
+    if base:
+        if not base.startswith(("http://", "https://")):
+            base = "https://" + base
+        name = _service_name(base)
+        bases = [base] if base.endswith("/v1") else [base + "/v1", base]
+        result = [(compatible, b, name) for b in bases]
+        result += [(PROVIDERS["anthropic"], b, name + " (формат Anthropic)") for b in bases if b.endswith("/v1")]
+        return result
+    if key.startswith("sk-ant-"):
+        return [(PROVIDERS["anthropic"], "", "Claude (Anthropic)")]
+    if key.startswith("sk-or-"):
+        return [(compatible, "https://openrouter.ai/api/v1", "OpenRouter")]
+    if key.startswith("gsk_"):
+        return [(compatible, "https://api.groq.com/openai/v1", "Groq")]
+    if key.startswith("xai-"):
+        return [(compatible, "https://api.x.ai/v1", "xAI (Grok)")]
+    result = [(PROVIDERS["openai"], "", "OpenAI (ChatGPT)")]
+    if re.fullmatch(r"sk-[0-9a-f]{32}", key):
+        result.insert(0, (compatible, "https://api.deepseek.com/v1", "DeepSeek"))
+    return result
+
+
+class _Attempt(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _try_models(provider: Provider, key: str, base_url: str) -> list[str]:
+    request = build_models_request(provider, key, base_url)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace") if exc.fp else ""
+        raise _Attempt(exc.code, explain_http_error(exc.code, body, provider)) from None
+    except (urllib.error.URLError, socket.timeout, ssl.SSLError, ConnectionError, OSError) as exc:
+        raise _Attempt(0, f"нет связи: {getattr(exc, 'reason', exc)}") from None
+    except ValueError:
+        raise _Attempt(-1, "сервис ответил не в формате API") from None
+    if not isinstance(payload, dict):
+        raise _Attempt(-1, "сервис ответил не в формате API")
+    return parse_models(payload)
+
+
+def detect_connection(key: str, base_url: str = "", attempt=None) -> Detected:
+    """Find the service a key belongs to and the models it can use.
+
+    Raises ChatError with an explanation for the user when nothing works."""
+    key = key.strip()
+    if not key and not base_url.strip():
+        raise ChatError("Вставьте ключ API.")
+    if any(ch.isspace() for ch in key):
+        raise ChatError("В ключе есть пробелы или переносы строк: скопируйте только сам ключ.")
+    attempt = attempt or _try_models
+    failures = []
+    for provider, base, title in _candidates(key, base_url):
+        try:
+            models = attempt(provider, key, base)
+        except _Attempt as exc:
+            failures.append((title, exc.status, str(exc)))
+            continue
+        if not models and base:
+            # Some servers have no model list; still a valid answer from the API.
+            models = []
+        return Detected(provider, base, models, title)
+    statuses = {status for _t, status, _m in failures}
+    if base_url.strip():
+        where = _service_name(base_url.strip())
+        if statuses & {401, 403}:
+            raise ChatError(f"Сервис {where} не принял ключ. Проверьте, что ключ скопирован целиком и не закончился "
+                            f"пакет на сайте продавца.")
+        if statuses <= {0}:
+            raise ChatError(f"Не удалось связаться с {where}. Проверьте адрес, интернет и VPN.")
+        raise ChatError(f"По адресу {where} не найден API. Обычно нужен адрес из строки «OpenAI Base URL» "
+                        f"(часто заканчивается на /v1).\n" + "\n".join(f"• {t}: {m}" for t, _s, m in failures))
+    if 403 in statuses and any("OpenAI" in t for t, s, _m in failures if s == 403):
+        raise ChatError("OpenAI отклонил запрос (403): обычно это значит, что сервис недоступен из вашей страны. "
+                        "Нужен VPN или ключ посредника с его адресом.")
+    if statuses & {401}:
+        raise ChatError("Ключ не подошёл к " + ", ".join(t for t, _s, _m in failures) + ". "
+                        "Если ключ куплен у посредника (FunPay, Telegram-бот и т. п.), вставьте в поле «Адрес» "
+                        "его адрес — в сообщении продавца это строка «Base URL». Можно вставить сообщение "
+                        "продавца целиком в поле ключа: адрес найдётся сам.")
+    if statuses <= {0}:
+        raise ChatError("Нет связи с сервисом. Проверьте интернет, прокси или VPN.")
+    raise ChatError("Не удалось подключиться:\n" + "\n".join(f"• {t}: {m}" for t, _s, m in failures))
+
+
+def pick_model(models: list[str], provider: Provider) -> str:
+    """A sensible default: a current Claude Sonnet, then GPT, then the first chat model."""
+    if not models:
+        return provider.models[0] if provider.models else ""
+    if provider.models and provider.models[0] in models:
+        return provider.models[0]
+    chat = [m for m in models if not re.search(r"embed|whisper|tts|dall|image|audio|moderation|rerank|vision-preview",
+                                                m, re.I)] or models
+    for pattern in (r"claude.*sonnet", r"sonnet", r"claude.*opus", r"^gpt-?\d", r"gpt", r"deepseek-chat", r"claude"):
+        matches = sorted((m for m in chat if re.search(pattern, m, re.I)), reverse=True)
+        if matches:
+            return matches[0]
+    return chat[0]

@@ -507,6 +507,9 @@ class AssistantPanel:
 
 
 def register(api):
+    if getattr(api, "toolkit", "tk") == "qt":
+        from .qt_panel import register_qt
+        return register_qt(api)
     holder = {}
 
     def build(frame):

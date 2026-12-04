@@ -32,6 +32,43 @@ RUNTIME_PREFIX = "PzKpfw-runtime-"
 RUNTIME_PRUNE = ("Lib/test", "Lib/idlelib", "Lib/tkinter/test", "Lib/lib2to3/tests", "Lib/unittest/test",
                  "Lib/ensurepip/_bundled", "include", "libs", "Scripts", "tcl/tix8.4.3", "Doc")
 FIXED_ZIP_TIME = (2020, 1, 1, 0, 0, 0)
+# PySide6-Essentials ships QML, Quick, Designer and tools (~215 MB unpacked).
+# PzKpfw uses only QtCore, QtGui, QtWidgets (+ Svg); the rest is removed.
+QT_PRUNE_VERSION = "1"
+QT_REMOVE_DIRS = ("qml", "metatypes", "resources", "include", "typesystems", "glue", "scripts",
+                  "plugins/designer", "plugins/qmltooling", "plugins/sqldrivers", "plugins/platforminputcontexts",
+                  "plugins/vectorimageformats", "plugins/generic", "plugins/networkinformation", "plugins/tls")
+QT_REMOVE_GLOBS = ("*.exe", "opengl32sw.dll", "Qt6Quick*", "Qt6Qml*", "Qt6Labs*", "Qt6Lottie*", "Qt6Designer*",
+                   "Qt6Help.dll", "Qt6Sql.dll", "Qt6Test.dll", "Qt6UiTools.dll", "Qt6OpenGL*", "Qt6Pdf*",
+                   "Qt6Concurrent.dll", "Qt6DBus.dll", "Qt6Xml.dll", "pyside6qml*",
+                   "QtQml*.pyd", "QtQuick*.pyd", "QtDesigner.pyd", "QtHelp.pyd", "QtSql.pyd", "QtTest.pyd",
+                   "QtUiTools.pyd", "QtLabs*.pyd", "QtOpenGL*.pyd", "QtConcurrent.pyd", "QtDBus.pyd", "QtXml.pyd",
+                   "*.pyi", "plugins/imageformats/qpdf.dll")
+
+
+def prune_qt(runtime: Path) -> int:
+    """Remove the parts of PySide6 that PzKpfw does not use; returns bytes freed."""
+    freed = 0
+    for package in runtime.rglob("site-packages/PySide6"):
+        if not package.is_dir():
+            continue
+        for relative in QT_REMOVE_DIRS:
+            folder = package / relative
+            if folder.is_dir():
+                freed += sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
+                shutil.rmtree(folder, ignore_errors=True)
+        for pattern in QT_REMOVE_GLOBS:
+            for path in package.glob(pattern):
+                if path.is_file():
+                    freed += path.stat().st_size
+                    path.unlink()
+        translations = package / "translations"
+        if translations.is_dir():
+            for path in translations.iterdir():
+                if path.is_file() and not path.name.startswith("qtbase_"):
+                    freed += path.stat().st_size
+                    path.unlink()
+    return freed
 
 
 def app_version() -> str:
@@ -82,11 +119,12 @@ def prepare_runtime(source: Path, target: Path, *, install_packages: bool) -> st
                                 capture_output=True, text=True).stdout
     for relative in RUNTIME_PRUNE:
         shutil.rmtree(target / relative, ignore_errors=True)
+    prune_qt(target)
     for cache in list(target.rglob("__pycache__")):
         shutil.rmtree(cache, ignore_errors=True)
     # The id changes whenever Python or any package version changes; equal ids
     # let an update skip the download.
-    digest = hashlib.sha256((version + "\n" + frozen).encode()).hexdigest()[:12]
+    digest = hashlib.sha256((version + "\n" + frozen + "\nqt-prune=" + QT_PRUNE_VERSION).encode()).hexdigest()[:12]
     runtime_id = f"cpython{version}-{digest}"
     (target / "pzkpfw-runtime.id").write_text(runtime_id + "\n", encoding="ascii")
     return runtime_id

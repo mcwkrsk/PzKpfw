@@ -49,10 +49,13 @@ jobs:
         shell: pwsh
         env:
           PYTHONPATH: src
+          QT_QPA_PLATFORM: offscreen
         run: |
           & build\release\runtime\python.exe -m unittest discover -s tests -p "test_*.py"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & build\release\runtime\python.exe tools\smoke_gui.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & build\release\runtime\python.exe tools\smoke_qt.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       # Modules of the catalogue (modules/index.json) are attached to the same release.
@@ -76,10 +79,13 @@ jobs:
             if (-not (Test-Path "$dir\$f")) { throw "missing after install: $f" }
           }
           $env:PZKPFW_INSTALL_DIR = $dir
-          & "$dir\runtime\python.exe" -c "import sys; sys.path.insert(0, r'$dir\app'); import tkinter, docx, PIL, is2_re.gui; from is2_re import installation; assert installation.is_installed_copy(); print('installed copy OK', is2_re.__version__)"
+          & "$dir\runtime\python.exe" -c "import sys; sys.path.insert(0, r'$dir\app'); import tkinter, docx, PIL, is2_re.gui, PySide6.QtWidgets, is2_re.qtui.main_window; from is2_re import installation; assert installation.is_installed_copy(); print('installed copy OK', is2_re.__version__)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:PYTHONPATH = "$dir\app"
           & "$dir\runtime\python.exe" tools\smoke_gui.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The installed (pruned) Qt runtime: the real Windows platform plugin, not offscreen.
+          & "$dir\runtime\python.exe" tools\smoke_qt.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Second run of the same installer must reuse the runtime (no download, no unpack).
           $stamp = (Get-Item "$dir\runtime\pythonw.exe").LastWriteTimeUtc

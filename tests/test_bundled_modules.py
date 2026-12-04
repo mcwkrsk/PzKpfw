@@ -290,3 +290,23 @@ class ModuleHostTests(unittest.TestCase):
         dock.hide()
         app.update()
         self.assertFalse(dock.winfo_ismapped())
+
+
+class ViewStateLocationTests(unittest.TestCase):
+    def test_state_is_kept_in_the_data_folder_and_old_file_migrates(self):
+        from is2_re.view_state import legacy_sidecar_path, load_view_state, save_view_state, sidecar_path
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            project = tmp / "downloads" / "p.is2"
+            project.parent.mkdir()
+            project.write_bytes(SAMPLE.read_bytes())
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(tmp / "local"), "XDG_DATA_HOME": str(tmp / "local")}):
+                legacy = legacy_sidecar_path(project)
+                legacy.write_text(json.dumps({"schema_version": 3, "zoom": 1.5}), encoding="utf-8")
+                self.assertEqual(load_view_state(project)["zoom"], 1.5)          # old file still read
+                target = save_view_state(project, positions={}, zoom=1.25)
+                self.assertTrue(target.is_relative_to(tmp / "local"))
+                self.assertEqual(target, sidecar_path(project))
+                self.assertFalse(legacy.exists())                               # nothing left beside the project
+                self.assertEqual(list(project.parent.iterdir()), [project])
+                self.assertEqual(load_view_state(project)["zoom"], 1.25)

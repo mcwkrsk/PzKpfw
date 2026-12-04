@@ -361,13 +361,18 @@ def _add_param(state: _State, op: dict):
 
 
 # ---- human-readable description ---------------------------------------------------------------------
+def _ref(value):
+    value = str(value or "")
+    return "новый блок" if value.startswith("$") else value
+
+
 def describe(op: dict) -> str:
     kind = str(op.get("op", "")).lower()
-    block = op.get("block")
+    block = _ref(op.get("block"))
     if kind == "add":
         what = TYPE_NAME.get(TYPES.get(str(op.get("type", "элемент")).lower(), "0"), "блок")
         where = _where(op.get("position"))
-        text = f"Добавить {what} «{op.get('name', '')}» в {op.get('parent')}{where}"
+        text = f"Добавить {what} «{op.get('name', '')}» в {_ref(op.get('parent'))}{where}"
         extra = []
         if op.get("formalization"):
             extra.append(FORMAL_NAME.get(FORMAL.get(str(op['formalization']).lower(), ""), str(op["formalization"])))
@@ -399,7 +404,7 @@ def describe(op: dict) -> str:
     if kind in ("link", "unlink"):
         role = ROLE_NAME.get(ROLES.get(str(op.get("role", "")).lower(), ""), op.get("role"))
         verb = "Поставить" if kind == "link" else "Убрать"
-        return f"{verb} {op.get('param')} как {role} у {block}"
+        return f"{verb} {op.get('param')} как {role} у {'нового блока' if block == 'новый блок' else block}"
     return f"Неизвестная операция {op.get('op')}"
 
 

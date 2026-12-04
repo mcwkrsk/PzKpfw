@@ -1,3 +1,5 @@
+# Interface (1.2.0+). Without it PzKpfw starts the classic Tk interface.
+PySide6-Essentials>=6.8,<7
 # Optional DOCX report export; the core editor works without these packages.
 python-docx>=1.1,<2
 Pillow>=10,<14
