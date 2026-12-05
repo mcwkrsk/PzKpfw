@@ -152,6 +152,24 @@ def spd_sheet_heads(doc: ProjectDocument) -> list[str]:
     return sorted(roots, key=order)[:1] + sorted(heads, key=order)
 
 
+def spd_sheet_parent(doc: ProjectDocument, ident: str) -> str | None:
+    """The SPD sheet one level up from the sheet headed by ``ident``: the nearest
+    ancestor that is itself a sheet head (None = the overview, when ``ident`` is the root)."""
+    heads = set(spd_sheet_heads(doc))
+    parent_of = {}
+    for link in doc.links:
+        if link.get('type') == '2':
+            parent_of.setdefault(link.get('afe2', ''), link.get('afe1', ''))
+    seen = {ident}
+    current = parent_of.get(ident)
+    while current and current not in seen:
+        if current in heads:
+            return current
+        seen.add(current)
+        current = parent_of.get(current)
+    return None
+
+
 def set_spd_sheet_heads(doc: ProjectDocument, action_ids) -> bool:
     """Write the SPD sheet heads back into decStr (by their current codes).
     Only an existing decStr is changed; returns whether it was found."""
@@ -197,6 +215,27 @@ def sheet_actions(doc: ProjectDocument) -> list[str]:
     ids = [ident for ident in nodes_by_id if ident in composite
            and not _is_inline(nodes_by_id, parent_of.get(ident, ''), ident)]
     return sorted(ids, key=lambda ident: (_level_number(nodes_by_id[ident]), ident))
+
+
+def sheet_parent(doc: ProjectDocument, ident: str) -> str | None:
+    """The sheet one level up from ``ident``'s sheet (None = the full diagram).
+
+    Walks up the hierarchy skipping alternatives and loop bodies, which have no
+    sheet of their own, so a double click on a sheet's head block can return to
+    the block it was opened from."""
+    sheets = set(sheet_actions(doc))
+    parent_of = {}
+    for link in doc.links:
+        if link.get('type') == '2':
+            parent_of.setdefault(link.get('afe2', ''), link.get('afe1', ''))
+    seen = {ident}
+    current = parent_of.get(ident)
+    while current and current not in seen:
+        if current in sheets:
+            return current
+        seen.add(current)
+        current = parent_of.get(current)
+    return None
 
 
 @reads_document

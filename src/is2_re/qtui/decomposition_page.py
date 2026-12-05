@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QCheckBox, QFileDialog, QMessageBox, QTabBar, QVBoxLayout, QWidget
 
-from ..coursework import sheet_actions
+from ..coursework import sheet_actions, sheet_parent
 from ..decomposition_view import diagram_svg, primitives
 from ..i18n import tr
 from ..specifications import action_code
@@ -99,6 +99,17 @@ class DecompositionPage(QWidget):
             self.draw(fit=True)
 
     def _open(self, ident):
+        if self.doc is None:
+            return
+        if ident == self.focus and ident is not None:
+            # Double click on the sheet's own head block: go back up to the sheet
+            # (or the full diagram) it was opened from and select it there.
+            target = sheet_parent(self.doc, ident)
+            if target in self._keys:
+                self.tabs.setCurrentIndex(self._keys.index(target))
+                self.view.diagram.select(ident)
+                QTimer.singleShot(0, lambda: self.view.center_on(ident))
+            return
         if ident in self._keys:
             self.tabs.setCurrentIndex(self._keys.index(ident))
 

@@ -12,7 +12,7 @@ import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
 
-from .coursework import SHEET_DEPTH, build_course_scene, sheet_actions, _wrapped_lines
+from .coursework import SHEET_DEPTH, build_course_scene, sheet_actions, sheet_parent, _wrapped_lines
 from .gui_models import action_tree_rows
 from .specifications import action_code
 from .button_notebook import ButtonNotebook
@@ -361,6 +361,11 @@ class DecompositionPanel(ttk.Frame):
         items=self.canvas.find_overlapping(x,y,x,y)
         for item in reversed(items):
             ident=next((x[5:] for x in self.canvas.gettags(item) if x.startswith('node:')),None)
+            if ident == self.focus and ident is not None:
+                target=sheet_parent(self.app.doc,ident)
+                frame=next((k for k,v in self._frames.items() if v==target),None)
+                if frame:self.tabs.select(frame)
+                break
             if ident in self._ids:
                 frame=next((k for k,v in self._frames.items() if v==ident),None)
                 if frame:self.tabs.select(frame)

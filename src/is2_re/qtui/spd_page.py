@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QHeaderView, QLin
                                QPlainTextEdit, QScrollArea, QSplitter, QTabBar, QTableWidget, QTableWidgetItem,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QFormLayout)
 
-from ..coursework import (SPD_SHEET_DEPTH, build_course_scene, renumber_structure, set_alternative_labels,
+from ..coursework import (SPD_SHEET_DEPTH, spd_sheet_parent, build_course_scene, renumber_structure, set_alternative_labels,
                           spd_sheet_heads)
 from ..decomposition import convert_action, insert_sibling
 from ..gui_models import action_tree_rows
@@ -242,11 +242,23 @@ class SpdPage(QWidget):
         self.draw()
 
     def open_block(self, ident):
-        heads = spd_sheet_heads(self.doc) if self.doc is not None else []
-        if ident in heads:
-            self.show_scene(ident, SPD_SHEET_DEPTH)
-        elif self.doc is not None and self.doc.composition_children(ident):
-            self.show_scene(ident, 2)
+        """Double click: a sheet head opens its sheet; the head of the sheet that is
+        already shown leads back up to the sheet it was opened from (as in IS-2)."""
+        if self.doc is None:
+            return
+        heads = spd_sheet_heads(self.doc)
+        if ident not in heads:
+            return                      # only sheet heads have a sheet of their own
+        if ident == self.focus_id and self.depth == SPD_SHEET_DEPTH:
+            parent = spd_sheet_parent(self.doc, ident)
+            if parent is None:
+                self.show_scene(None, 2)
+            else:
+                self.show_scene(parent, SPD_SHEET_DEPTH)
+            self.select(ident)
+            QTimer.singleShot(0, lambda: self.view.center_on(ident))
+            return
+        self.show_scene(ident, SPD_SHEET_DEPTH)
 
     def rename_inline(self, ident):
         """Double click on a block: edit its name right on the diagram."""
