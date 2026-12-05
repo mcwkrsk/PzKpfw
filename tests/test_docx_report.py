@@ -4,8 +4,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from docx import Document
-from is2_re.coursework import create_course_project
-from is2_re.docx_report import ReportOptions, _tile_ranges, write_docx_report
+from is2_re.coursework import create_course_project, sheet_actions
+from is2_re.docx_report import ReportOptions, TEMPLATE_PATH, write_docx_report
 from is2_re.specifications import add_primary_link
 from is2_re import i18n
 
@@ -25,11 +25,12 @@ class DocxReportTests(unittest.TestCase):
             write_docx_report(self.doc, path)
             document = Document(path)
             text = '\n'.join(p.text for p in document.paragraphs)
-            self.assertIn('ИДБ-24-17', text)
-            self.assertIn('Тема проекта', text)
+            cells = '\n'.join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
+            self.assertIn('ИДБ-24-17', cells)
+            self.assertIn('Тема проекта', cells)
             self.assertIn('Форма C', text)
             self.assertNotIn('Харин', text)
-            self.assertGreaterEqual(len(document.inline_shapes), 2)
+            self.assertGreaterEqual(len(document.inline_shapes), 1)
             tables = [[[cell.text for cell in row.cells] for row in table.rows] for table in document.tables]
             self.assertTrue(any(row[:2] == ['A5.1', 'Диаметр'] for table in tables for row in table))
             self.assertTrue(any('Код ПД1' in table[0] for table in tables))
@@ -45,14 +46,44 @@ class DocxReportTests(unittest.TestCase):
                 write_docx_report(self.doc, path, ReportOptions(diagrams=False, forms=False, matrix=False, placeholders=True))
                 document = Document(path)
                 text = "\n".join(paragraph.text for paragraph in document.paragraphs)
-                self.assertIn("REPORT", text)
-                self.assertIn("COURSE PROJECT", text)
-                self.assertIn("TOPIC", text)
                 self.assertIn("Data schema", text)
-                self.assertNotIn("ОТЧЁТ О ВЫПОЛНЕНИИ", text)
                 self.assertNotIn("Схема данных", text)
         finally:
             i18n.set_language(previous, persist=False)
+
+    def test_title_page_is_the_template_and_is_filled(self):
+        template = Document(str(TEMPLATE_PATH))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'report.docx'
+            write_docx_report(self.doc, path, ReportOptions(author='Иванов И. И.', group='ИДБ-24-01', topic='Моя тема',
+                                                            diagrams=False, forms=False, matrix=False, placeholders=False))
+            report = Document(path)
+        cells = '\n'.join(cell.text for table in report.tables for row in table.rows for cell in row.cells)
+        for value in ('Иванов И. И.', 'ИДБ-24-01', 'Моя тема', 'Гаврилова С.А.', '09.03.04 Программная инженерия'):
+            self.assertIn(value, cells)
+        self.assertNotIn('ИДБ-24-17', cells)
+        self.assertEqual(len(report.tables), len(template.tables))
+        self.assertEqual([p.text for p in template.paragraphs[:6]], [p.text for p in report.paragraphs[:6]])
+
+    def test_each_sheet_is_one_picture_with_a_caption_starting_from_the_root(self):
+        child = self.doc.add_action('Составное действие', action_type='2', parent_id='1', symbol='122', level=2, number=2)
+        self.doc.add_action('Вложенное', action_type='0', parent_id=child, symbol='122', level=3, number=1)
+        self.doc.add_action('Вложенное 2', action_type='0', parent_id=child, symbol='122', level=3, number=2)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'report.docx'
+            write_docx_report(self.doc, path, ReportOptions(forms=False, matrix=False, placeholders=False))
+            document = Document(path)
+        sheets = sheet_actions(self.doc)
+        self.assertGreaterEqual(len(sheets), 2)
+        text = [p.text for p in document.paragraphs]
+        self.assertIn('1. Функциональная диаграмма (декомпозиция)', text)
+        captions = [t for t in text if t.startswith('Рисунок ')]
+        self.assertEqual(len(captions), len(sheets))
+        self.assertIn('Декомпозиция корневого', captions[0])
+        self.assertTrue(all('Декомпозиция действия' in c for c in captions[1:]))
+        joined = '\n'.join(text)
+        for banned in ('Полная диаграмма', 'Часть '):
+            self.assertNotIn(banned, joined)
 
     def test_selection_and_cannot_overwrite_source(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -64,17 +95,7 @@ class DocxReportTests(unittest.TestCase):
             out = path.with_suffix('.docx')
             write_docx_report(self.doc, out, ReportOptions(diagrams=False, forms=True, matrix=False, placeholders=False))
             document = Document(out)
-            self.assertFalse(document.inline_shapes)
-            self.assertEqual(len(document.tables), 5)
-
-    def test_tile_cuts_avoid_blocks_and_cover_entire_extent(self):
-        intervals = [(20, 290), (350, 620), (680, 950)]
-        ranges = _tile_ranges(1000, 500, intervals)
-        self.assertEqual(ranges[0][0], 0)
-        self.assertEqual(ranges[-1][1], 1000)
-        for (_, end), (start, _) in zip(ranges, ranges[1:]):
-            self.assertEqual(end, start)
-            self.assertFalse(any(left < end < right for left, right in intervals))
+            self.assertEqual(len(document.tables), len(Document(str(TEMPLATE_PATH)).tables) + 5)
 
 
 if __name__ == '__main__':

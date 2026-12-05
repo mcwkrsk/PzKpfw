@@ -6,12 +6,13 @@ from io import BytesIO
 from pathlib import Path
 import math
 import os
+import re
 import tempfile
 from datetime import date
 
 from .i18n import tr
 from .decomposition_view import primitives
-from .gui_models import action_tree_rows
+from .coursework import sheet_actions
 from .matrix_view import grouped_matrix
 from .specifications import FORM_NAMES, action_code, project_forms
 
@@ -49,97 +50,110 @@ def _font(ImageFont, size):
         raise RuntimeError(tr('Не найден шрифт с поддержкой кириллицы для схем.')) from exc
 
 
-def _tile_ranges(extent, limit, intervals):
-    """Prefer cuts in spaces between blocks; split a block only if unavoidable."""
-    result = []
-    start = 0
-    while start < extent:
-        target = min(extent, start + limit)
-        if target == extent:
-            result.append((start, extent))
-            break
-        candidates = {target}
-        candidates.update(int(left) - 3 for left, _right in intervals if start < left <= target)
-        candidates.update(math.ceil(right) + 3 for _left, right in intervals if start < right < target)
-        safe = [cut for cut in candidates if start < cut <= target and
-                not any(left - 2 < cut < right + 2 for left, right in intervals)]
-        cut = max(safe) if safe else target
-        result.append((start, cut))
-        start = cut
-    return result
+def diagram_image(doc, focus, *, max_pixels=12000):
+    """Rasterize one whole sheet from the application's own primitives (not a screenshot).
 
-
-def diagram_tiles(doc, focus, *, max_width=1300, max_height=1450):
-    """Rasterize the application's own primitives in bounded tiles, not a screenshot."""
+    Returns (PNG stream, width, height) with the size in diagram units. The sheet is
+    never cut into parts: it is drawn at 2x for a crisp result and scaled in the report."""
     _, Image, ImageDraw, ImageFont = _dependencies()
     ops, width, height = primitives(doc, focus)
     width, height = max(1, math.ceil(width)), max(1, math.ceil(height))
+    scale = max(0.25, min(2.0, max_pixels / max(width, height)))
+    image = Image.new('RGB', (math.ceil(width * scale), math.ceil(height * scale)), 'white')
+    draw = ImageDraw.Draw(image)
     rectangles = [op for op in ops if op[0] == 'rect']
-    x_ranges = _tile_ranges(width, max_width, [(x, x+w) for _,x,y,w,h,_ in rectangles])
-    y_ranges = _tile_ranges(height, max_height, [(y, y+h) for _,x,y,w,h,_ in rectangles])
-    nx, ny = len(x_ranges), len(y_ranges)
-    if nx * ny > 100:
-        raise ValueError(tr('Схема слишком большая для отчёта. Выключите диаграммы в настройках экспорта.'))
     fonts = {}
-    for ty, (oy, bottom) in enumerate(y_ranges):
-        for tx, (ox, right) in enumerate(x_ranges):
-            tw, th = right - ox, bottom - oy
-            image = Image.new('RGB', (tw, th), 'white')
-            draw = ImageDraw.Draw(image)
-            for op in ops:
-                if op[0] == 'rect':
-                    _, x, y, w, h, _ = op
-                    draw.rectangle((x-ox, y-oy, x+w-ox, y+h-oy), outline='black', width=2)
-                elif op[0] == 'path':
-                    _, points, arrow = op
-                    points = [(x-ox, y-oy) for x, y in points]
-                    if len(points) < 2: continue
-                    draw.line(points, fill='black', width=2)
-                    if arrow:
-                        (x1, y1), (x2, y2) = points[-2:]
-                        angle = math.atan2(y2-y1, x2-x1)
-                        triangle = [(x2, y2)] + [(x2-10*math.cos(angle+d), y2-10*math.sin(angle+d)) for d in (-.45, .45)]
-                        draw.polygon(triangle, fill='black')
-                elif op[0] == 'text':
-                    _, x, y, value, size, anchor = op
-                    if not value: continue
-                    containing = [w for _,rx,ry,w,h,_ in rectangles if rx < x < rx+w and ry < y < ry+h]
-                    if containing:
-                        max_text_width = min(containing) - 16
-                        while size > 8:
-                            if size not in fonts:
-                                fonts[size] = _font(ImageFont, int(size))
-                            if fonts[size].getlength(str(value)) <= max_text_width:
-                                break
-                            size -= 1
-                    if size not in fonts:
-                        fonts[size] = _font(ImageFont, int(size))
-                    font = fonts[size]
-                    draw.text((x-ox, y-oy), str(value), font=font, fill='black',
-                              anchor='mm' if anchor == 'middle' else 'lm')
-            stream = BytesIO()
-            image.save(stream, format='PNG')
-            stream.seek(0)
-            yield stream, (tx + 1, ty + 1, nx, ny, tw, th)
+
+    def font_for(size):
+        pixels = max(6, int(round(size * scale)))
+        if pixels not in fonts:
+            fonts[pixels] = _font(ImageFont, pixels)
+        return fonts[pixels]
+
+    line = max(2, round(2 * scale))
+    for op in ops:
+        if op[0] == 'rect':
+            _, x, y, w, h, _ = op
+            draw.rectangle((x*scale, y*scale, (x+w)*scale, (y+h)*scale), outline='black', width=line)
+        elif op[0] == 'path':
+            _, points, arrow = op
+            points = [(x*scale, y*scale) for x, y in points]
+            if len(points) < 2:
+                continue
+            draw.line(points, fill='black', width=line)
+            if arrow:
+                (x1, y1), (x2, y2) = points[-2:]
+                angle = math.atan2(y2-y1, x2-x1)
+                size = 10 * scale
+                triangle = [(x2, y2)] + [(x2-size*math.cos(angle+d), y2-size*math.sin(angle+d)) for d in (-.45, .45)]
+                draw.polygon(triangle, fill='black')
+        elif op[0] == 'text':
+            _, x, y, value, size, anchor = op
+            if not value:
+                continue
+            containing = [w for _, rx, ry, w, h, _ in rectangles if rx < x < rx+w and ry < y < ry+h]
+            if containing:
+                max_text_width = (min(containing) - 16) * scale
+                while size > 8 and font_for(size).getlength(str(value)) > max_text_width:
+                    size -= 1
+            draw.text((x*scale, y*scale), str(value), font=font_for(size), fill='black',
+                      anchor={'middle': 'mm', 'end': 'rm'}.get(anchor, 'lm'))
+    stream = BytesIO()
+    image.save(stream, format='PNG')
+    stream.seek(0)
+    return stream, width, height
 
 
-def _style_document(document):
-    from docx.shared import Cm, Pt, RGBColor
-    from docx.oxml.ns import qn
-    sec = document.sections[0]
-    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
-    sec.left_margin, sec.right_margin = Cm(3), Cm(1.5)
-    sec.top_margin = sec.bottom_margin = Cm(2)
-    normal = document.styles['Normal']
-    normal.font.name = 'Times New Roman'
-    normal.font.size = Pt(12)
-    normal._element.rPr.rFonts.set(qn('w:eastAsia'), 'Times New Roman')
-    normal.paragraph_format.space_after = Pt(3)
-    for name in ('Heading 1', 'Heading 2'):
-        style = document.styles[name]
-        style.font.name = 'Times New Roman'
-        style.font.color.rgb = RGBColor(0, 0, 0)
-        style._element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'), 'Times New Roman')
+TEMPLATE_PATH = Path(__file__).resolve().parent / 'assets' / 'title_page.docx'
+TEXT_WIDTH_CM = 16.5          # A4 minus the 3 cm and 1.5 cm margins of the template
+MAX_PICTURE_HEIGHT_CM = 20.0
+
+
+def _set_text(paragraph, text):
+    """Replace the text of a paragraph, keeping the formatting of its first run."""
+    if paragraph.runs:
+        paragraph.runs[0].text = text
+        for run in paragraph.runs[1:]:
+            run.text = ''
+    else:
+        paragraph.add_run(text)
+
+
+def _fill_title_page(document, doc, options):
+    """Fill the university title page (assets/title_page.docx); everything else in it stays as is."""
+    year = str(date.today().year)
+    tables = document.tables
+    if options.group.strip():                       # «ГРУППЫ ИДБ-24-17»
+        _set_text(tables[1].rows[0].cells[5].paragraphs[0], options.group.strip())
+    if options.author.strip():                      # line under «СТУДЕНТА … КУРСА …»
+        _set_text(tables[2].rows[0].cells[0].paragraphs[0], options.author.strip())
+    topic = options.topic.strip() or doc.root.get('name', '')
+    if topic:                                       # line under «НА ТЕМУ»
+        _set_text(tables[3].rows[0].cells[0].paragraphs[0], topic)
+    seen = set()
+    for table in tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for paragraph in cell.paragraphs:
+                    if id(paragraph._p) in seen:
+                        continue
+                    seen.add(id(paragraph._p))
+                    for run in paragraph.runs:
+                        if re.search(r'20\d\d', run.text):
+                            run.text = re.sub(r'20\d\d', year, run.text)
+
+
+def _plain(paragraph, *, align='center', keep_next=False, space_after=6):
+    """Reset the inherited justification, 1.25 cm indent and 1.5 line spacing of Normal."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    fmt = paragraph.paragraph_format
+    paragraph.alignment = {'center': WD_ALIGN_PARAGRAPH.CENTER, 'left': WD_ALIGN_PARAGRAPH.LEFT}[align]
+    fmt.first_line_indent = 0
+    fmt.line_spacing = 1.0
+    fmt.space_before = 0
+    fmt.space_after = space_after * 12700
+    fmt.keep_with_next = keep_next
+    return paragraph
 
 
 def _table(document, headers, rows, *, font_size=9):
@@ -147,7 +161,13 @@ def _table(document, headers, rows, *, font_size=9):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     table = document.add_table(rows=1, cols=len(headers))
-    table.style = 'Table Grid'
+    borders = OxmlElement('w:tblBorders')          # the title-page template has no 'Table Grid' style
+    for edge in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'):
+        element = OxmlElement(f'w:{edge}')
+        for key, value in (('val', 'single'), ('sz', '4'), ('space', '0'), ('color', 'auto')):
+            element.set(qn(f'w:{key}'), value)
+        borders.append(element)
+    table._tbl.tblPr.append(borders)
     table.autofit = True
     repeat = OxmlElement('w:tblHeader')
     repeat.set(qn('w:val'), 'true')
@@ -162,6 +182,8 @@ def _table(document, headers, rows, *, font_size=9):
     for row in table.rows:
         for cell in row.cells:
             for paragraph in cell.paragraphs:
+                _plain(paragraph, align='left', space_after=0)
+                for run in paragraph.runs: run.font.size = Pt(font_size)
                 paragraph.paragraph_format.space_after = Pt(0)
                 for run in paragraph.runs: run.font.size = Pt(font_size)
     return table
@@ -170,49 +192,40 @@ def _table(document, headers, rows, *, font_size=9):
 def create_report(doc, options=ReportOptions()):
     """Build a Word document from in-memory model projections; does not write the .is2."""
     docx, _, _, _ = _dependencies()
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.shared import Cm, Pt
-    document = docx.Document()
-    _style_document(document)
-    def center(text, size=12, bold=False):
-        para = document.add_paragraph()
-        para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = para.add_run(text)
-        run.bold, run.font.size = bold, Pt(size)
-        return para
-    center('МИНОБРНАУКИ РОССИИ')
-    center('ФГАОУ ВО «МГТУ «СТАНКИН»')
-    center('Институт информационных технологий')
-    for _ in range(4): document.add_paragraph()
-    center(tr('ОТЧЁТ О ВЫПОЛНЕНИИ'), 16, True)
-    center(tr('КУРСОВОЙ РАБОТЫ'), 16, True)
-    center(tr('ПО ДИСЦИПЛИНЕ «БАЗЫ ДАННЫХ»'), 13, True)
-    document.add_paragraph()
-    center(tr('Студент: ') + (options.author.strip() or '________________________________'))
-    center(tr('Группа: ') + options.group.strip())
-    document.add_paragraph()
-    center(tr('НА ТЕМУ'), 12, True)
-    center(options.topic.strip() or doc.root.get('name', '') or '________________________________', 13, True)
-    for _ in range(5): document.add_paragraph()
-    center(tr('МОСКВА {year}').format(year=date.today().year))
-    document.add_page_break()
+    from docx.shared import Cm, Pt, RGBColor
+    document = docx.Document(str(TEMPLATE_PATH))      # the title page is the template itself
+    _fill_title_page(document, doc, options)
     section = 0
+
     def heading(title):
         nonlocal section
         section += 1
-        document.add_heading(f'{section}. {title}', level=1)
+        paragraph = document.add_paragraph(style='Heading 1')
+        _plain(paragraph, keep_next=True, space_after=12)
+        run = paragraph.add_run(f'{section}. {title}')
+        run.bold, run.font.size, run.font.name = True, Pt(14), 'Times New Roman'
+        run.font.color.rgb = RGBColor(0, 0, 0)
+        if section == 1:
+            paragraph.paragraph_format.page_break_before = True      # content starts on page 2
+        return paragraph
+
     if options.diagrams:
         heading(tr('Функциональная диаграмма (декомпозиция)'))
-        parent_ids = {link.get('afe1', '') for link in doc.links if link.get('type') == '2'}
         actions = {node.get('id', ''): node for node in doc.actions}
-        sheets = [None] + [row.action_id for row in action_tree_rows(doc) if row.action_id in parent_ids]
-        for ident in sheets:
-            label = tr('Полная диаграмма') if ident is None else tr('Лист {code}: {name}').format(code=action_code(actions[ident]), name=actions[ident].get("name", ""))
-            document.add_paragraph(label, style='Heading 2')
-            for image, (x, y, nx, ny, tw, th) in diagram_tiles(doc, ident):
-                if nx * ny > 1: document.add_paragraph(tr('Часть {part} из {rows} × {cols}').format(part=f'{y}.{x}', rows=ny, cols=nx))
-                scale_width = 15.8 * tw / 1300 if nx > 1 else 15.8
-                document.add_picture(image, width=Cm(min(scale_width, 23 * tw / th)))
+        children = {link.get('afe2', '') for link in doc.links if link.get('type') == '2'}
+        # Sheets as in IS-2, starting with the root z11; no overview diagram, no tiles.
+        for number, ident in enumerate(sheet_actions(doc), 1):
+            code = action_code(actions[ident])
+            image, width, height = diagram_image(doc, ident)
+            picture = document.add_paragraph()
+            _plain(picture, keep_next=True, space_after=2)
+            picture.add_run().add_picture(image, width=Cm(min(TEXT_WIDTH_CM, width * 2.54 / 96,
+                                                                MAX_PICTURE_HEIGHT_CM * width / height)))
+            caption = document.add_paragraph()
+            _plain(caption, space_after=12)
+            template = 'Рисунок {number}. Декомпозиция корневого {code}' if ident not in children \
+                else 'Рисунок {number}. Декомпозиция действия {code}'
+            caption.add_run(tr(template).format(number=number, code=code))
     forms, warnings = project_forms(doc)
     if options.forms:
         for key in ('A', 'B', 'D', 'D1', 'D2'):

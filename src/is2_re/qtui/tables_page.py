@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QFileDialog, QHeaderView, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QStyle,
                                QMenu, QMessageBox, QSpinBox, QTableView, QVBoxLayout, QWidget)
 
 from ..gui_models import action_tree_rows
@@ -138,10 +138,19 @@ class ParamsPage(_Page):
         flow.add_right(self.search)
         self.layout_.addWidget(bar)
         self.model = RowsModel(self)
+
+        self._base_column_widths = []
+        self._base_table_width = 0
+
         self.view = table(self.model, sortable=True, stretch_last=False)
         self.view.doubleClicked.connect(lambda _i: self.edit_parameter())
         self.search.textChanged.connect(self.view.model().setFilterFixedString)
-        self.layout_.addWidget(self.view, 1)
+        centred = QHBoxLayout()                                  # the table is centred in the window
+        centred.setContentsMargins(0, 0, 0, 0)
+        centred.addStretch(1)
+        centred.addWidget(self.view, 100)
+        centred.addStretch(1)
+        self.layout_.addLayout(centred, 1)
         self.info = label("", muted=True)
         self.layout_.addWidget(self.info)
 
@@ -157,9 +166,31 @@ class ParamsPage(_Page):
                              obj, p.get("id", "")])
                 keys.append(p.get("id", ""))
         self.model.set_data(self.HEADERS, rows, keys)
-        self.view.resizeColumnsToContents()
-        self.view.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self._fit_columns(rows)
         self.info.setText(tr("Параметров: {count}").format(count=len(rows)) if doc is not None else "")
+
+    def _fit_columns(self, rows):
+        """Calculate natural column widths and preserve their proportions."""
+        header = self.view.horizontalHeader()
+        metrics = self.view.fontMetrics()
+        header_metrics = header.fontMetrics()
+
+        self._base_column_widths = []
+
+        for column, title in enumerate(self.HEADERS):
+            widest = max([metrics.horizontalAdvance(str(row[column])) for row in rows] or [0])
+            widest = max(widest, header_metrics.horizontalAdvance(title) + 24)
+
+            header.setSectionResizeMode(column, QHeaderView.Interactive)
+            width = widest + (36 if column == 2 else 24)
+            self._base_column_widths.append(width)
+
+        extra = (self.view.verticalHeader().sizeHint().width()
+                 + 2 * self.view.frameWidth()
+                 + self.view.style().pixelMetric(QStyle.PM_ScrollBarExtent))
+
+        self._base_table_width = sum(self._base_column_widths) + extra
+        self._resize_table()
 
     def _selected(self):
         index = self.view.currentIndex()
@@ -260,6 +291,31 @@ class ParamsPage(_Page):
                         matrix.remove(cell)
             doc.delete_parameter(ident)
         self.change(tr("Удалён параметр {sign}").format(sign=sign), edit)
+    
+    def _resize_table(self):
+        if not self._base_column_widths:
+            return
+
+        # Table occupies 64% of the available page width.
+        target_width = max(self._base_table_width, int(self.width() * 0.70))
+
+        extra = (self.view.verticalHeader().sizeHint().width()
+                 + 2 * self.view.frameWidth()
+                 + self.view.style().pixelMetric(QStyle.PM_ScrollBarExtent))
+
+        available = target_width - extra
+        base_total = sum(self._base_column_widths)
+        scale = available / base_total
+
+        for column, width in enumerate(self._base_column_widths):
+            self.view.setColumnWidth(column, round(width * scale))
+
+        self.view.setFixedWidth(target_width)
+
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._resize_table()
 
 
 # ---- objects ----------------------------------------------------------------------------------------------
