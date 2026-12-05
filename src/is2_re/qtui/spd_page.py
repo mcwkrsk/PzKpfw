@@ -704,6 +704,8 @@ class Inspector(QWidget):
 
             def edit(d):
                 matrix = d.root.find("./models/primaryModel/matrix")
+                if matrix is None:
+                    return
                 if any(c.get("e1") == ident and c.get("e2") == pid and c.get("char") == "63" for c in matrix):
                     return
                 ET.SubElement(matrix, "AElement", {"e1": ident, "e3": "0", "e2": pid, "id": "0", "name": "",
@@ -723,6 +725,8 @@ class Inspector(QWidget):
         if marker == "?":
             def edit(d):
                 matrix = d.root.find("./models/primaryModel/matrix")
+                if matrix is None:
+                    return
                 for cell in list(matrix):
                     if cell.get("e1") == ident and cell.get("e2") == pid and cell.get("char") == "63":
                         matrix.remove(cell)

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -269,7 +270,11 @@ def download_installer(release: ReleaseInfo, progress=None, cancelled=None) -> P
     if not expected:
         raise InstallationError("the installer is not listed in SHA256SUMS.txt")
     folder = Path(tempfile.mkdtemp(prefix="pzkpfw-update-"))
-    return download(release.installer.url, folder / release.installer.name, expected, progress, cancelled)
+    try:
+        return download(release.installer.url, folder / release.installer.name, expected, progress, cancelled)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
 
 
 def installer_command(installer: Path) -> list[str]:

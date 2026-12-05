@@ -185,7 +185,6 @@ def _table(document, headers, rows, *, font_size=9):
                 _plain(paragraph, align='left', space_after=0)
                 for run in paragraph.runs: run.font.size = Pt(font_size)
                 paragraph.paragraph_format.space_after = Pt(0)
-                for run in paragraph.runs: run.font.size = Pt(font_size)
     return table
 
 
@@ -223,9 +222,11 @@ def create_report(doc, options=ReportOptions()):
                                                                 MAX_PICTURE_HEIGHT_CM * width / height)))
             caption = document.add_paragraph()
             _plain(caption, space_after=12)
-            template = 'Рисунок {number}. Декомпозиция корневого {code}' if ident not in children \
-                else 'Рисунок {number}. Декомпозиция действия {code}'
-            caption.add_run(tr(template).format(number=number, code=code))
+            if ident not in children:
+                caption_text = tr('Рисунок {number}. Декомпозиция корневого {code}')
+            else:
+                caption_text = tr('Рисунок {number}. Декомпозиция действия {code}')
+            caption.add_run(caption_text.format(number=number, code=code))
     forms, warnings = project_forms(doc)
     if options.forms:
         for key in ('A', 'B', 'D', 'D1', 'D2'):

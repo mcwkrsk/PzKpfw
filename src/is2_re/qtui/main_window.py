@@ -152,7 +152,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.session = ProjectSession()
-        self.theme = load_theme() if load_theme() in ("dark", "light") else "dark"
+        theme = load_theme()
+        self.theme = theme if theme in ("dark", "light") else "dark"
         self.setWindowTitle("PzKpfw")
         self.resize(1440, 900)
         self.setAcceptDrops(True)

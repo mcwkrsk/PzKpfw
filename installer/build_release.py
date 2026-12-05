@@ -187,9 +187,9 @@ def build(args) -> dict:
     if not args.skip_iscc:
         command = [find_iscc(args.iscc), "/Qp"] + [f"/D{key}={value}" for key, value in defines.items()]
         subprocess.run(command + [str(ROOT / "installer" / "PzKpfw.iss")], check=True)
+    (out / "build-info.json").write_text(json.dumps(defines, indent=1) + "\n", encoding="utf-8")
     sums = [(sha256(p), p.name) for p in sorted(out.iterdir()) if p.is_file() and p.name != "SHA256SUMS.txt"]
     (out / "SHA256SUMS.txt").write_text("".join(f"{digest}  {name}\n" for digest, name in sums), encoding="ascii")
-    (out / "build-info.json").write_text(json.dumps(defines, indent=1) + "\n", encoding="utf-8")
     print(json.dumps({"setup": str(setup), **defines}, indent=1))
     return defines
 

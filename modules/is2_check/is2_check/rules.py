@@ -203,7 +203,6 @@ def _structure(m: _Model, add):
         node = m.pds[ident]
         if (_int(node.get("level")), _int(node.get("number"))) != (level, number):
             add("info", f"атрибуты level/number не совпадают с положением блока (перенумеруйте z…)", ident, "numbering")
-            break
 
 
 # ---- sheets ---------------------------------------------------------------------------------------
@@ -340,7 +339,7 @@ def _matrix(m: _Model, add):
             continue
         first = min(position.get(x, 10**9) for x in star[param])
         for action in actions:
-            if position.get(action, -1) <= first and action not in star[param]:
+            if action in position and position[action] <= first and action not in star[param]:
                 add("error", f"параметр {m.sign[param]} используется раньше, чем найден (сначала *, потом +)", action, "used-before")
     for action in order:
         if m.type(action) == ELEMENT and action not in per_element:

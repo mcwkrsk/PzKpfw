@@ -239,6 +239,11 @@ class Glide:
         self.fraction, self.epsilon, self.on_done = fraction, epsilon, on_done
         self.target = None
         self._job = None
+        self.widget.bind('<Destroy>', self._on_destroy, add='+')
+
+    def _on_destroy(self, event):
+        if event.widget is self.widget:
+            self.stop()
 
     @property
     def active(self):

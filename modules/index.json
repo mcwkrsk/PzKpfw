@@ -14,9 +14,9 @@
         "qt",
         "tk"
       ],
-      "sha256": "06cc11cbc7402757c81855c2bbda88f04f8ce2cbfc272bc56a8cb3b2985b1842",
-      "size": 107051,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.2.0/ai-assistant-1.2.1.zip"
+      "sha256": "c9ab3a9ec437a21856eb62db6c554cd3431aa5ce786b6dfff265996b2938f430",
+      "size": 106940,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.3.0/ai-assistant-1.2.1.zip"
     },
     {
       "id": "is2-check",
@@ -31,9 +31,9 @@
         "qt",
         "tk"
       ],
-      "sha256": "dd28282c10df184e4161f4afb9ac623371214874027c9fc4fc075939eec9f30c",
-      "size": 38097,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.2.0/is2-check-1.1.0.zip"
+      "sha256": "da4d78b6761883342edc7e30bfed5e50bb4dab0d3624007da5d6cab8336eafd7",
+      "size": 38094,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.3.0/is2-check-1.1.0.zip"
     }
   ]
 }

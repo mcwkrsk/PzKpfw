@@ -370,9 +370,6 @@ def detect_connection(key: str, base_url: str = "", attempt=None) -> Detected:
         except _Attempt as exc:
             failures.append((title, exc.status, str(exc)))
             continue
-        if not models and base:
-            # Some servers have no model list; still a valid answer from the API.
-            models = []
         return Detected(provider, base, models, title)
     statuses = {status for _t, status, _m in failures}
     if base_url.strip():

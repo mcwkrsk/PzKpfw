@@ -141,9 +141,12 @@ class ParamsPage(_Page):
 
         self._base_column_widths = []
         self._base_table_width = 0
+        self._manual_widths = False          # the user resized columns by hand
+        self._applying_widths = False        # a programmatic setColumnWidth is running
 
         self.view = table(self.model, sortable=True, stretch_last=False)
         self.view.doubleClicked.connect(lambda _i: self.edit_parameter())
+        self.view.horizontalHeader().sectionResized.connect(self._on_section_resized)
         self.search.textChanged.connect(self.view.model().setFilterFixedString)
         centred = QHBoxLayout()                                  # the table is centred in the window
         centred.setContentsMargins(0, 0, 0, 0)
@@ -161,11 +164,15 @@ class ParamsPage(_Page):
             objects = {o.get("id", ""): o.get("name", "") for o in doc.objects_node}
             for p in doc.params_node.findall("param"):
                 ref = p.get("o", "")
-                obj = objects.get(ref, tr("не задан") if not ref or ref == "0" else f"? (ID {ref})")
+                obj = objects.get(ref, tr("не задан") if not ref or ref == "0" else tr("? (ID {ref})").format(ref=ref))
                 rows.append([p.get("sign", ""), parameter_code(p), p.get("name", ""), group_label(p.get("group", "")),
                              obj, p.get("id", "")])
                 keys.append(p.get("id", ""))
-        self.model.set_data(self.HEADERS, rows, keys)
+        self._applying_widths = True
+        try:
+            self.model.set_data(self.HEADERS, rows, keys)
+        finally:
+            self._applying_widths = False
         self._fit_columns(rows)
         self.info.setText(tr("Параметров: {count}").format(count=len(rows)) if doc is not None else "")
 
@@ -176,14 +183,17 @@ class ParamsPage(_Page):
         header_metrics = header.fontMetrics()
 
         self._base_column_widths = []
+        self._applying_widths = True
+        try:
+            for column, title in enumerate(self.HEADERS):
+                widest = max([metrics.horizontalAdvance(str(row[column])) for row in rows] or [0])
+                widest = max(widest, header_metrics.horizontalAdvance(title) + 24)
 
-        for column, title in enumerate(self.HEADERS):
-            widest = max([metrics.horizontalAdvance(str(row[column])) for row in rows] or [0])
-            widest = max(widest, header_metrics.horizontalAdvance(title) + 24)
-
-            header.setSectionResizeMode(column, QHeaderView.Interactive)
-            width = widest + (36 if column == 2 else 24)
-            self._base_column_widths.append(width)
+                header.setSectionResizeMode(column, QHeaderView.Interactive)
+                width = widest + (36 if column == 2 else 24)
+                self._base_column_widths.append(width)
+        finally:
+            self._applying_widths = False
 
         extra = (self.view.verticalHeader().sizeHint().width()
                  + 2 * self.view.frameWidth()
@@ -296,8 +306,13 @@ class ParamsPage(_Page):
         if not self._base_column_widths:
             return
 
-        # Table occupies 64% of the available page width.
-        target_width = max(self._base_table_width, int(self.width() * 0.70))
+        # The table is centred and occupies up to 70% of the page width, never
+        # less than its natural width and never more than the page itself
+        # (otherwise it would be clipped on narrow windows).
+        target_width = min(max(self._base_table_width, int(self.width() * 0.70)), self.width())
+        self.view.setFixedWidth(target_width)
+        if self._manual_widths:
+            return                          # keep the user's column widths
 
         extra = (self.view.verticalHeader().sizeHint().width()
                  + 2 * self.view.frameWidth()
@@ -307,11 +322,16 @@ class ParamsPage(_Page):
         base_total = sum(self._base_column_widths)
         scale = available / base_total
 
-        for column, width in enumerate(self._base_column_widths):
-            self.view.setColumnWidth(column, round(width * scale))
+        self._applying_widths = True
+        try:
+            for column, width in enumerate(self._base_column_widths):
+                self.view.setColumnWidth(column, round(width * scale))
+        finally:
+            self._applying_widths = False
 
-        self.view.setFixedWidth(target_width)
-
+    def _on_section_resized(self, _section, _old, _new):
+        if not self._applying_widths:
+            self._manual_widths = True
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -527,7 +547,8 @@ class MatrixPage(_Page):
         if node.get("type") != "0":
             QMessageBox.information(self, tr("Матрица"), tr("Функции и аргументы ставятся только у элементов."))
             return
-        current = {c.get("char") for c in self.doc.root.find("./models/primaryModel/matrix")
+        matrix = self.doc.root.find("./models/primaryModel/matrix")
+        current = {c.get("char") for c in (matrix if matrix is not None else [])
                    if c.get("e1") == action and c.get("e2") == param and c.get("type") == "4"}
         menu = QMenu(self)
         options = [("*", tr("* функция")), ("+", tr("+ аргумент")), (".", tr(". по умолчанию"))]

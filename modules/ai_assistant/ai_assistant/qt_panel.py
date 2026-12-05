@@ -88,6 +88,7 @@ class _KeyEdit(QLineEdit):
                 action.triggered.connect(lambda: self._on_message(QApplication.clipboard().text())
                                          or self.insert(QApplication.clipboard().text().strip()))
         menu.exec(event.globalPos())
+        menu.deleteLater()
 
 
 class Message(QFrame):

@@ -1283,5 +1283,8 @@
   "Модули не обновлены: {errors}. Откройте «Модули → Управление модулями…».": "Modules not updated: {errors}. Open \"Modules → Manage modules…\".",
   "Модули обновлены: {names}": "Modules updated: {names}",
   "Обновите до {version} для нового интерфейса": "Update to {version} for the new interface",
-  "Нужна новая версия для нового интерфейса": "A newer version is needed for the new interface"
+  "Нужна новая версия для нового интерфейса": "A newer version is needed for the new interface",
+  "Рисунок {number}. Декомпозиция корневого {code}": "Figure {number}. Decomposition of root {code}",
+  "Рисунок {number}. Декомпозиция действия {code}": "Figure {number}. Decomposition of action {code}",
+  "? (ID {ref})": "? (ID {ref})"
 }
