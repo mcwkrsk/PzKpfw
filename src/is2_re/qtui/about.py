@@ -109,6 +109,10 @@ class AboutDialog(QDialog):
         self.copy_button = button(tr("Копировать сведения"), self.copy_info)
         self.page_button = button(tr("Страница проекта"), lambda: QDesktopServices.openUrl(QUrl(PROJECT_URL)))
         self.close_button = button(tr("Закрыть"), self.accept, primary=True)
+        # the buttons keep a fixed font size: long French labels must not overflow the fixed dialog
+        # width when the system fonts are scaled up
+        for b in (self.copy_button, self.page_button, self.close_button):
+            b.setStyleSheet("font-size: 10pt;")
         self.buttons_box = QWidget()
         self.buttons_box.setFixedWidth(WIDTH - 52)
         self._buttons_layout = QVBoxLayout(self.buttons_box)
