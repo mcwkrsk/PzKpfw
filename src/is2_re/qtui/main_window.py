@@ -20,9 +20,10 @@ from ..coursework import build_course_scene, course_checklist, create_course_pro
 from ..document import ProjectDocument
 from ..i18n import tr
 from ..session import ProjectSession, SessionError
-from ..ui_theme import (load_recent_files, load_theme, load_tooltips, load_wheel_zoom, remember_recent_file, save_theme,
-                        save_tooltips, save_wheel_zoom)
+from ..ui_theme import (load_assistant_tour_done, load_recent_files, load_theme, load_tooltips, load_wheel_zoom,
+                        remember_recent_file, save_theme, save_tooltips, save_wheel_zoom)
 from . import hints
+from .assistant import Assistant
 from .feedback import Feedback
 from .decomposition_page import DecompositionPage
 from .diagram import DiagramView, wheel_hint
@@ -98,12 +99,37 @@ class SideMenu(QFrame):
                 item.setProperty("menuItem", True)
                 item.setCursor(Qt.PointingHandCursor)
                 item.setToolTip(text)
-                item.setEnabled(callback is not None)
-                if callback is not None:
-                    item.clicked.connect(lambda _c=False, f=callback: self._choose(f))
+                if isinstance(callback, list):
+                    # a submenu: the item unfolds its children in place instead of firing at once
+                    children = []
+                    item.setProperty("submenu", True)
+                    item.setText("▸ " + text)
+                    item.clicked.connect(lambda _c=False, it=item, kids=children: self._toggle_submenu(it, kids))
+                else:
+                    item.setEnabled(callback is not None)
+                    if callback is not None:
+                        item.clicked.connect(lambda _c=False, f=callback: self._choose(f))
                 layout.addWidget(item)
+                if isinstance(callback, list):
+                    for sub_text, sub_callback in callback:
+                        child = QPushButton(sub_text)
+                        child.setProperty("menuItem", True)
+                        child.setProperty("subItem", True)
+                        child.setCursor(Qt.PointingHandCursor)
+                        child.setToolTip(sub_text)
+                        child.clicked.connect(lambda _c=False, f=sub_callback: self._choose(f))
+                        child.hide()
+                        children.append(child)
+                        layout.addWidget(child)
         layout.addStretch(1)
         self.scroll.setWidget(body)
+
+    def _toggle_submenu(self, item, children):
+        """Open or close a submenu in place; the arrow shows its state."""
+        opening = not children[0].isVisible()
+        for child in children:
+            child.setVisible(opening)
+        item.setText(("▾ " if opening else "▸ ") + item.text().lstrip("▸▾ "))
 
     def _choose(self, callback):
         self.close_menu()
@@ -117,6 +143,10 @@ class SideMenu(QFrame):
     def open_menu(self):
         self._fill()
         self._geometry()
+        assist = getattr(self.window, "assistant", None)
+        self._assist_was_visible = assist is not None and assist.isVisible()
+        if self._assist_was_visible:
+            assist.hide()          # the bubble must not lie over the menu
         self.scrim.show()
         self.scrim.raise_()
         self.show()
@@ -137,6 +167,12 @@ class SideMenu(QFrame):
         self.anim.setStartValue(self.pos())
         self.anim.setEndValue(QPoint(-self.WIDTH, 0))
         self.anim.start()
+        if getattr(self, "_assist_was_visible", False):
+            self._assist_was_visible = False
+            assist = getattr(self.window, "assistant", None)
+            if assist is not None and not assist.isVisible():
+                assist.show()
+                assist.reposition()
 
     def toggle(self):
         self.close_menu() if self.is_open else self.open_menu()
@@ -227,6 +263,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.status_label, 1)
         self.statusBar().addPermanentWidget(QLabel("Ctrl+S — " + tr("сохранить") + " · Ctrl+Z — " + tr("отменить")))
         self.feedback = Feedback(self)
+        self.assistant = Assistant(self)
 
         self.side_menu = SideMenu(self)
         self._refresh_pending = None
@@ -247,6 +284,8 @@ class MainWindow(QMainWindow):
         self.show_page("spd")
         self._update_chrome()
         self._refresh_all(None)
+        if load_assistant_tour_done() is False:      # first launch: Lelik greets on its own
+            QTimer.singleShot(700, self.assistant.show_tour)
 
     # ---- appearance --------------------------------------------------------------------------------
     def apply_theme(self):
@@ -256,6 +295,7 @@ class MainWindow(QMainWindow):
         for page in self.pages.values():
             page.set_theme()
         self.dock.theme_changed()
+        self.assistant.theme_changed()
 
     def toggle_hints(self):
         on = not hints.enabled()
@@ -302,6 +342,8 @@ class MainWindow(QMainWindow):
         self.file_label.setVisible(self.width() >= 1380)
         if getattr(self, "feedback", None) is not None:
             self.feedback.resized()
+        if self.assistant.isVisible():
+            self.assistant.reposition()
         if self.side_menu.is_open:
             self.side_menu._geometry()
 
@@ -359,6 +401,7 @@ class MainWindow(QMainWindow):
             (QKeySequence.Save, self.save), (QKeySequence("Ctrl+Shift+S"), self.save_as),
             (QKeySequence.Undo, self.undo), (QKeySequence("Ctrl+Y"), self.redo), (QKeySequence("Ctrl+Shift+Z"), self.redo),
             (QKeySequence("Ctrl+0"), self._fit_current), (QKeySequence("F1"), self.about),
+            (QKeySequence("Ctrl+H"), self.assistant.show_tour),
         ]
         for sequence, slot in bindings:
             shortcut = QShortcut(sequence, self)
@@ -612,6 +655,10 @@ class MainWindow(QMainWindow):
                 ((("✓ " if DiagramView.wheel_zooms else "") + tr("Колесо мыши — масштаб схемы")), self.toggle_wheel_zoom),
                 ((("✓ " if hints.enabled() else "") + tr("Подсказки при наведении")), self.toggle_hints),
                 (tr("Классический интерфейс (Дополнительно, XML, граф)…"), self.open_classic),
+            ]),
+            (tr("Виртуальный помощник Лелик"), [
+                (tr("Показать экскурсию"), self.assistant.show_tour),
+                (tr("Сменить облик"), self.assistant.toggle_skin),
             ]),
             (tr("Справка"), [(tr("О программе"), self.about)]),
         ]
