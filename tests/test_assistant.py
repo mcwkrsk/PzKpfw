@@ -166,8 +166,9 @@ class AssistantTests(unittest.TestCase):
         self.assertTrue(self.window.assistant.isVisible())
 
     def test_ctrl_h_returns_the_assistant_after_the_menu(self):
-        from PySide6.QtCore import Qt
-        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
         self.window.assistant.close_tour()
         self.pump()
         self.window.toggle_menu()
@@ -175,7 +176,7 @@ class AssistantTests(unittest.TestCase):
         self.assertFalse(self.window.assistant.isVisible())
         self.window.side_menu.close_menu()
         self.pump(0.4)
-        QTest.keyClick(self.window, Qt.Key_H, Qt.ControlModifier)
+        QApplication.sendEvent(self.window, QKeyEvent(QEvent.KeyPress, Qt.Key_H, Qt.ControlModifier))
         self.pump(0.4)
         self.assertTrue(self.window.assistant.isVisible())
 
