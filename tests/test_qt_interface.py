@@ -38,7 +38,7 @@ class QtInterfaceTests(unittest.TestCase):
         self.window = MainWindow()
         self.window.resize(1400, 860)
         self.window.show()
-        self.pump()
+        self.pump(1.2)                    # let the first-launch tour timer fire before any test body
 
     def tearDown(self):
         self.window.session._saved = None
