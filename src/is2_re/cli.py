@@ -19,7 +19,8 @@ from .merge import ProjectMergeError, merge_documents
 from .graph_diff import compare_relationship_graphs
 from .exports import write_export
 from .decomposition import convert_action, insert_sibling
-from .specifications import add_primary_link, remove_primary_link, set_primary_link_power, primary_links
+from .specifications import primary_links
+from .werden import apply_tool
 from .feature_audit import feature_audit
 from .coursework import (create_course_project, renumber_structure, course_checklist,
                          build_course_scene, scene_svg, set_alternative_labels)
@@ -694,10 +695,14 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"output": str(args.output), "semantic_roundtrip": "PASS", "validation_issues": issues}, ensure_ascii=False, indent=2))
             return 0 if not issues else 2
         if args.command == "add-action":
-            ident = doc.add_action(args.name, action_type=args.action_type,
+            # WERDEN act (registry tool) instead of a direct ProjectDocument call:
+            # same Pre/Post validation, one mini-transaction, unchanged CLI result.
+            ident = apply_tool(
+                doc, "add_action", args.name, args.action_type,
+                *([args.parent_id] if args.parent_id else []),
                 formalization=args.formalization, status=args.status, mark=args.mark,
                 symbol=args.symbol, level=args.level, number=args.number,
-                parent_id=args.parent_id, alternatives=args.alternative)
+                alternatives=args.alternative).created_id
             result = {"created_action_id": ident}
         elif args.command == "convert-action":
             result = convert_action(doc, args.action_id, args.to,
@@ -706,34 +711,40 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "insert-sibling":
             result = insert_sibling(doc, args.anchor_id, after=(args.position == "after"), name=args.name)
         elif args.command == "add-primary-link":
-            add_primary_link(doc, args.action, args.parameter, args.marker, power=args.power)
+            apply_tool(doc, "add_matrix_link", args.action, args.parameter, args.marker, power=args.power)
             result = {"matrix_link_added": [args.action, args.parameter, args.marker], "power": args.power}
         elif args.command == "remove-primary-link":
-            remove_primary_link(doc, args.action, args.parameter, args.marker)
+            apply_tool(doc, "remove_matrix_link", args.action, args.parameter, args.marker)
             result = {"matrix_link_removed": [args.action, args.parameter, args.marker]}
         elif args.command == "set-primary-link-power":
-            new_power = set_primary_link_power(doc, args.action, args.parameter, args.marker, args.power)
-            result = {"matrix_link_updated": [args.action, args.parameter, args.marker], "power": new_power}
+            new_power = apply_tool(doc, "set_matrix_link_power", args.action, args.parameter,
+                                   args.marker, power=args.power).value
+            result = {"matrix_link_updated": [args.action, args.parameter, args.marker], "power": int(new_power)}
         elif args.command == "set-action":
             changes = _pairs(args.changes)
-            doc.update_action(args.action_id, **{k: (None if v == "" else v) for k, v in changes.items()})
+            for field_name, field_value in changes.items():
+                apply_tool(doc, "set_action", args.action_id, field_name,
+                           value=None if field_value == "" else field_value)
             result = {"updated_action_id": args.action_id, "changes": changes}
         elif args.command == "delete-action":
-            doc.delete_action(args.action_id, cascade=args.cascade, cascade_content=args.cascade_content)
+            apply_tool(doc, "delete_action", args.action_id,
+                       cascade=args.cascade, cascade_content=args.cascade_content)
             result = {"deleted_action_id": args.action_id, "cascade": args.cascade, "cascade_content": args.cascade_content}
         elif args.command == "add-parameter":
-            ident = doc.add_parameter(_pairs(args.attr))
+            ident = apply_tool(doc, "add_parameter", attrs=_pairs(args.attr)).created_id
             result = {"created_parameter_id": ident}
         elif args.command == "add-object":
-            ident = doc.add_object(args.name)
+            ident = apply_tool(doc, "add_object", args.name).created_id
             result = {"created_object_id": ident}
         elif args.command == "set-parameter-object":
-            doc.set_parameter_object(args.parameter_id, None if args.clear else args.object_id)
+            apply_tool(doc, "set_parameter_object", args.parameter_id,
+                       None if args.clear else args.object_id)
             result = {"parameter_id": args.parameter_id,
                       "object_id": None if args.clear else args.object_id,
                       "operation": "cleared" if args.clear else "assigned"}
         elif args.command == "delete-object":
-            doc.delete_object(args.object_id, clear_parameter_references=args.clear_parameter_references)
+            apply_tool(doc, "delete_object", args.object_id,
+                       clear_parameter_references=args.clear_parameter_references)
             result = {"deleted_object_id": args.object_id,
                       "cleared_parameter_references": args.clear_parameter_references}
         elif args.command == "add-spz-element":

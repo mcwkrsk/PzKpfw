@@ -1,6 +1,6 @@
 """Evidence-first reader, editor, validator and writer for IS-2 project XML."""
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 from .model import Action, Link, Project, ProjectFormatError, load_project
 from .document import ProjectDocument, ActionRecord, LinkRecord
 from .concept import ConceptStructureDocument, SubjectCategory, SCBinaryLink
@@ -19,6 +19,8 @@ from .diff import (ProjectDiffError, DiffOperation, ProjectDiff, compare_documen
                    expand_related_restore_bundle)
 from .merge import ProjectMergeError, MergeConflict, merge_documents, merge_project_files
 from .graph_diff import compare_relationship_graphs
+from .werden import (WerdenError, WerdenResult, WERDEN_TOOLS, apply_program,
+                     apply_tool, parse_program, project_state, run_transaction, state_hash)
 
 __all__ = [
     "__version__", "Action", "Link", "Project", "ProjectFormatError", "load_project",
@@ -35,4 +37,6 @@ __all__ = [
     "compare_project_files", "apply_selected_restores", "resolve_locator", "format_locator",
     "expand_related_restore_bundle", "ProjectMergeError", "MergeConflict",
     "merge_documents", "merge_project_files", "compare_relationship_graphs",
+    "WerdenError", "WerdenResult", "WERDEN_TOOLS", "apply_program", "apply_tool",
+    "parse_program", "project_state", "run_transaction", "state_hash",
 ]

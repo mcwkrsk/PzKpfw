@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import json
 import re
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from is2_re.coursework import renumber_structure, set_alternative_labels, set_spd_sheet_heads, spd_sheet_heads
+from is2_re.coursework import renumber_structure, set_spd_sheet_heads, spd_sheet_heads
 from is2_re.decomposition import convert_action
-from is2_re.specifications import action_code, add_primary_link, remove_primary_link
+from is2_re.specifications import action_code
+from is2_re.werden import apply_tool  # WERDEN registry acts: same Pre/Post checks as text programs
 
 BLOCK_RE = re.compile(r"```pzkpfw-edit\s*\n(.*?)```", re.S)
 
@@ -169,11 +169,12 @@ def _apply_one(state: _State, op: dict):
             changes["formalization"] = _formal(op["formalization"], None)
         if not changes:
             raise EditError("нечего менять")
-        doc.update_action(ident, **changes)
+        for field_name, field_value in changes.items():
+            apply_tool(doc, "set_action", ident, field_name, value=field_value)
     elif kind == "delete":
         ident = state.block(op.get("block"))
-        _drop_links(doc, {ident} | _subtree(doc, ident))
-        doc.delete_action(ident, cascade=True, cascade_content=True)
+        apply_tool(doc, "drop_matrix_links", *sorted({ident} | _subtree(doc, ident)))
+        apply_tool(doc, "delete_action", ident, cascade=True, cascade_content=True)
     elif kind == "move":
         ident = state.block(op.get("block"))
         parent = state.parent_of(ident)
@@ -181,11 +182,11 @@ def _apply_one(state: _State, op: dict):
             raise EditError("у корневого блока нет соседей")
         order = [c for c in doc.sibling_order(parent) if c != ident]
         order.insert(_position(state, order, op.get("position")), ident)
-        doc.reorder_children(parent, order)
+        apply_tool(doc, "reorder", parent, *order)
     elif kind == "conditions":
         ident = state.block(op.get("block"))
         labels = [_clean(x) for x in op.get("conditions") or []]
-        set_alternative_labels(doc, ident, labels)
+        apply_tool(doc, "set_alternative_labels", ident, *labels)
     elif kind == "add_param":
         _add_param(state, op)
     elif kind == "update_param":
@@ -197,10 +198,10 @@ def _apply_one(state: _State, op: dict):
             group = _group(op["group"])
             changes["group"] = group
             changes["number"] = _next_number(doc, group, exclude=pid)
-        if changes:
-            doc.update_parameter(pid, **changes)
+        for field_name, field_value in changes.items():
+            apply_tool(doc, "update_parameter", pid, field_name, value=field_value)
         if op.get("object") is not None:
-            doc.set_parameter_object(pid, _object(op["object"]))
+            apply_tool(doc, "set_parameter_object", pid, _object(op["object"]))
     elif kind in ("link", "unlink"):
         ident = state.block(op.get("block"))
         pid = state.param(op.get("param"))
@@ -210,7 +211,7 @@ def _apply_one(state: _State, op: dict):
         if kind == "link":
             _link(doc, ident, pid, role)
         else:
-            remove_primary_link(doc, ident, pid, role)
+            apply_tool(doc, "remove_matrix_link", ident, pid, role)
     else:
         raise EditError(f"неизвестная операция «{op.get('op')}»")
 
@@ -228,38 +229,15 @@ def _subtree(doc, ident):
     return result
 
 
-def _matrix(doc):
-    node = doc.root.find("./models/primaryModel/matrix")
-    if node is None:
-        raise EditError("в проекте нет матрицы")
-    return node
-
-
-def _drop_links(doc, actions):
-    matrix = _matrix(doc)
-    for cell in list(matrix):
-        if cell.get("e1") in actions:
-            matrix.remove(cell)
-
-
 def _link(doc, ident, pid, role):
-    node = doc.action(ident)
     if role == "?":
-        if node.get("type") != "1":
-            raise EditError("аргумент альтернативы «?» ставится только у альтернативы")
-        matrix = _matrix(doc)
-        if any(c.get("e1") == ident and c.get("e2") == pid and c.get("char") == "63" for c in matrix):
-            return
-        ET.SubElement(matrix, "AElement", {"e1": ident, "e3": "0", "e2": pid, "id": "0", "name": "",
-                                           "char": "63", "power": "1", "type": "4"})
+        apply_tool(doc, "add_alternative_argument", ident, pid)
         return
-    if node.get("type") != "0":
+    if doc.action(ident).get("type") != "0":
         raise EditError("функции и аргументы ставятся только у элементов")
-    matrix = _matrix(doc)
-    char = str(ord(role))
-    if any(c.get("e1") == ident and c.get("e2") == pid and c.get("char") == char for c in matrix):
-        return
-    add_primary_link(doc, ident, pid, role)
+    # if_absent: linking an already-linked pair is a no-op here (the plan, not
+    # the registry, decides that repeats are harmless).
+    apply_tool(doc, "add_matrix_link", ident, pid, role, if_absent=True)
 
 
 def _position(state, order, position):
@@ -290,10 +268,10 @@ def _add(state: _State, op: dict):
     if parent_node.get("type") == "0":
         # The parent was an element: it becomes a sequence (or an alternative).
         target = "alternative" if _type(op.get("parent_type") or "последовательность") == "1" else "sequence"
-        _drop_links(doc, {parent})
+        apply_tool(doc, "drop_matrix_links", parent)
         result = convert_action(doc, parent, target, child_names=["(временный)", "(временный)"])
         for temp in result["created_child_ids"]:
-            doc.delete_action(temp, cascade=True)
+            apply_tool(doc, "delete_action", temp, cascade=True)
     formal_default = {"0": "0", "1": "0", "2": "2"}[node_type]
     formal = _formal(op.get("formalization"), formal_default)
     if node_type == "2":
@@ -305,12 +283,14 @@ def _add(state: _State, op: dict):
         conditions = (conditions + ["Условие 1", "Условие 2"])[:2]
     siblings = doc.sibling_order(parent)
     index = _position(state, siblings, op.get("position"))
-    ident = doc.add_action(name, action_type=node_type, formalization=formal, status="0",
-                           mark=_clean(op.get("mark") or "") if node_type == "0" else "",
-                           symbol=parent_node.get("symbol") or "122", parent_id=parent,
-                           alternatives=conditions if node_type == "1" else ())
+    ident = apply_tool(
+        doc, "add_action", name, node_type, parent_id=parent,
+        formalization=formal, status="0",
+        mark=_clean(op.get("mark") or "") if node_type == "0" else "",
+        symbol=parent_node.get("symbol") or "122",
+        alternatives=conditions if node_type == "1" else ()).created_id
     order = siblings[:index] + [ident] + siblings[index:]
-    doc.reorder_children(parent, order)
+    apply_tool(doc, "reorder", parent, *order)
     _fix_status(doc, parent)
     ref = op.get("id")
     if ref:
@@ -318,8 +298,8 @@ def _add(state: _State, op: dict):
 
 
 def _fix_status(doc, parent):
-    node = doc.action(parent)
-    node.set("status", "1" if doc.sibling_order(parent) else "0")
+    apply_tool(doc, "set_action", parent, "status",
+               value="1" if doc.sibling_order(parent) else "0")
 
 
 def _group(value):
@@ -355,9 +335,9 @@ def _add_param(state: _State, op: dict):
     group = _group(op.get("group", 5))
     attributes = {"codingType": "1", "sign": sign, "name": _clean(op.get("name") or sign),
                   "number": _next_number(doc, group), "group": group}
-    pid = doc.add_parameter(attributes)
+    pid = apply_tool(doc, "add_parameter", attrs=attributes).created_id
     if op.get("object") is not None:
-        doc.set_parameter_object(pid, _object(op["object"]))
+        apply_tool(doc, "set_parameter_object", pid, _object(op["object"]))
 
 
 # ---- human-readable description ---------------------------------------------------------------------

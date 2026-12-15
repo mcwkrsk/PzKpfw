@@ -1,0 +1,14 @@
+{
+  "id": "werden",
+  "name": "WERDEN",
+  "version": "1.4.1",
+  "min_app_version": "1.4.1",
+  "entry": "werden:register",
+  "description": "Мини-интерпретатор WERDEN поверх открытого проекта .is2: снимок состояния, гипотезы поверх проекта и исполняемые акты — одно отменяемое изменение через предпросмотр. Режимы Expressive/Cognitive проект не меняют; Executable правит только после вашего подтверждения. Формат .is2 не меняется.",
+  "author": "PzKpfw contributors",
+  "requirements": [],
+  "toolkits": [
+    "qt",
+    "tk"
+  ]
+}
