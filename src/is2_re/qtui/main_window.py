@@ -544,15 +544,20 @@ class MainWindow(QMainWindow):
         OSError with the reason; the buttons report it, MCP returns it as an error."""
         if self.session.doc is None:
             raise SessionError(tr("Сначала откройте проект."))
-        target = Path(path) if path is not None else self.session.path
+        if path is not None:
+            target = Path(path)
+        elif self.session.path is not None:
+            target = Path(self.session.path)
+        else:
+            target = None
         if target is None:
             raise SessionError(tr("Укажите файл для сохранения."))
-        if not target.lower().endswith((".is2", ".xml")):
+        if target.suffix.lower() not in (".is2", ".xml"):
             target = target.with_suffix(".is2")
         backup = self.session.save(target)
         remember_recent_file(target)
         self.recovery.discard()
-        self.feedback.saved(Path(target).name)
+        self.feedback.saved(target.name)
         text = tr("Сохранено: {path}").format(path=target)
         if backup is not None:
             text += " · " + tr("резервная копия: {name}").format(name=backup.path.name)
