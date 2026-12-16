@@ -354,6 +354,37 @@ class ShimProcessTests(unittest.TestCase):
         self.assertEqual(self.launch_count(), 1)
         client.assert_protocol_clean()
 
+    def test_two_shims_open_a_single_window(self):
+        # Two MCP clients mean two shim processes: the launch claim must let
+        # only one of them spawn the application. Both calls race through a
+        # barrier against a slow launcher, so neither sees the app in time.
+        client_a = self.start_shim(launch_cmd=self.launch_command(), delay=30)
+        client_b = self.start_shim(launch_cmd=self.launch_command(), delay=30)
+        self.initialize(client_a)
+        self.initialize(client_b)
+        barrier = threading.Barrier(2, timeout=30)
+        results: dict = {}
+
+        def run(key, client):
+            barrier.wait()
+            results[key] = client.request("tools/call",
+                                          {"name": "get_project_summary", "arguments": {}},
+                                          timeout=90)
+
+        threads = [threading.Thread(target=run, args=(key, client))
+                   for key, client in (("a", client_a), ("b", client_b))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=100)
+        self.assertEqual(len(results), 2, "both shims must answer")
+        codes = {key: msg["result"]["structuredContent"]["error"]["code"]
+                 for key, msg in results.items()}
+        self.assertEqual(set(codes.values()), {"APP_STARTING"}, results)
+        self.assertEqual(self.launch_count(), 1, "two shims must open one window")
+        client_a.assert_protocol_clean()
+        client_b.assert_protocol_clean()
+
     def test_slow_launcher_answers_app_starting_without_a_second_process(self):
         client = self.start_shim(launch_cmd=self.launch_command(), delay=30)
         self.initialize(client)

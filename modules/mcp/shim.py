@@ -210,7 +210,10 @@ def _pid_alive(pid) -> bool:
                                                     ctypes.POINTER(wintypes.DWORD))
             handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
             if not handle:
-                return False
+                # ERROR_ACCESS_DENIED (5) means the process EXISTS (protected
+                # or higher integrity); any other failure (e.g. invalid
+                # parameter for a pid that never existed) means dead.
+                return kernel32.GetLastError() == 5
             try:
                 code = wintypes.DWORD()
                 if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
@@ -269,29 +272,50 @@ def _pending_path() -> Path:
 
 def _read_pending() -> dict | None:
     """The launch record of a process started by an earlier call, or None."""
-    data = _read_discovery(_pending_path())
-    if not data:
+    path = _pending_path()
+    data = _read_discovery(path)
+    if data is None:
+        # Unreadable garbage: drop it so a later claim can succeed. A fresh
+        # claim is written atomically, so a valid record never looks like this.
+        try:
+            if _read_discovery(path) is None:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
         return None
     pid, at = data.get("pid"), data.get("at")
-    if not isinstance(pid, int) or not isinstance(at, (int, float)):
-        _clear_pending()
-        return None
-    if time.time() - float(at) > PENDING_TTL or not _pid_alive(pid):
-        _clear_pending()
+    stale = (not isinstance(pid, int) or not isinstance(at, (int, float))
+             or time.time() - float(at) > PENDING_TTL or not _pid_alive(pid))
+    if stale:
+        _clear_stale_pending(data)
         return None
     return data
 
 
+def _clear_stale_pending(data: dict) -> None:
+    """Delete a stale record only while it is still the same record: a
+    concurrent shim may have claimed a fresh one in the meantime."""
+    try:
+        if _read_discovery(_pending_path()) == data:
+            _pending_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _write_pending(pid: int, project_path: str | None) -> None:
     """(Re)write the launch record after the spawn: the real pid replaces the
-    claimer's own pid so concurrent shims watch the application, not the shim."""
+    claimer's own pid so concurrent shims watch the application, not the shim.
+    Written via a temp file + os.replace so a concurrent reader never sees a
+    half-written record."""
     payload = {"app": SERVER_NAME, "pid": int(pid), "at": time.time()}
     if project_path:
         payload["project_path"] = str(project_path)
     try:
         folder = _data_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        _pending_path().write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp = folder / f"launch.pending.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _pending_path())
     except OSError:
         pass
 
@@ -432,11 +456,20 @@ def _ensure_app(project_path: str | None = None):
     argv, cwd, env = command
     if project_path:
         argv = [*argv, str(project_path)]
-    if not _claim_pending(project_path):
+    claimed = _claim_pending(project_path)
+    pending = None
+    if not claimed:
         # Another shim (another MCP client) is launching right now: wait for
         # the launch already in flight instead of opening a second window.
         pending = _read_pending()
-        deadline = float(pending["at"]) + LAUNCH_WAIT if pending else time.time()
+        if pending is None:
+            # The record vanished between the failed claim and this read (a
+            # stale claim was just cleared): try to claim once more.
+            claimed = _claim_pending(project_path)
+            if not claimed:
+                pending = _read_pending()
+    if pending is not None:
+        deadline = float(pending["at"]) + LAUNCH_WAIT
         info = _wait_for_app(max(deadline, time.time()))
         if info is not None:
             _clear_pending()
@@ -444,6 +477,13 @@ def _ensure_app(project_path: str | None = None):
         return None, {"code": "APP_STARTING",
                       "message": "PzKpfw запускается, но ещё не открыл сервер; повторите вызов",
                       "retry_after": _retry_after(pending)}
+    if not claimed:
+        # Two claims failed and no record is readable: a final look before
+        # spawning — the other claimer may have finished a launch meanwhile.
+        info = _wait_for_app(time.time())
+        if info is not None:
+            _clear_pending()
+            return info, None
     process = _spawn(argv, cwd, env)
     if process is None:
         _clear_pending()
