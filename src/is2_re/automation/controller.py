@@ -96,18 +96,24 @@ class Controller:
         self.tools: dict[str, Tool] = {}
         self.journal: list[dict] = []          # newest last, capped
         self.client_last_seen = 0.0            # set by the IPC server on activity
-        self._enabled = False                  # «Разрешить управление» — off until the human turns it on
+        # «Разрешить управление» (1.5.1): off by default, restored from the
+        # settings at startup — an application started by the stdio proxy keeps
+        # working without the human clicking the checkbox again.
+        from ..ui_theme import _load_preferences
+        self._enabled = bool(_load_preferences().get("mcp_enabled", False))
         self._register_all()
 
     # ---- enable switch ------------------------------------------------------------------------------
     @property
     def enabled(self) -> bool:
-        """Everything stays off until the human enables control in the MCP panel."""
+        """Off until the human enables control in the MCP panel; the choice persists."""
         return self._enabled
 
     @enabled.setter
     def enabled(self, value: bool) -> None:
         self._enabled = bool(value)
+        from ..ui_theme import _save_preference
+        _save_preference("mcp_enabled", bool(value))
 
     @property
     def client_connected(self) -> bool:

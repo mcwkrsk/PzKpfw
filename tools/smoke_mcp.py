@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end MCP smoke test (1.5.0): AI client -> stdio proxy -> app -> project.
+"""End-to-end MCP smoke test (1.5.1): AI client -> stdio proxy -> app -> project.
 
 Flow (the spec scenario):
   open tests/data/is2_sheets_variant2.is2 -> add_action -> rename_action ->
@@ -7,14 +7,13 @@ Flow (the spec scenario):
 
 Part A always runs over the real HTTP/JSON IPC server (real sockets).
 Part B additionally launches modules/mcp/shim.py as a real subprocess and
-speaks the MCP protocol over stdio; it is skipped when the «mcp» SDK is
-missing. The whole script is skipped (exit 0) when PySide6 is missing.
+speaks the MCP protocol over its stdio with a stdlib JSON-RPC client — the
+shim needs no SDK. The whole script is skipped (exit 0) when PySide6 is missing.
 
 Run from the repository root:  python tools/smoke_mcp.py
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
@@ -35,12 +34,6 @@ try:
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
-
-try:
-    import mcp  # noqa: F401
-    HAVE_MCP = True
-except ImportError:
-    HAVE_MCP = False
 
 FAILURES: list[str] = []
 
@@ -121,10 +114,12 @@ def main() -> int:
         part_a_ok = True
         print("Part A: HTTP/JSON IPC flow")
         try:
+            from is2_re import __version__
             answer = call("app_status")
             if not check("app_status", answer.get("ok"), answer):
                 raise Bail()
-            if not check("version is 1.5.0", answer.get("data", {}).get("version") == "1.5.0", answer):
+            if not check(f"version is {__version__}",
+                         answer.get("data", {}).get("version") == __version__, answer):
                 raise Bail()
 
             answer = call("open_project", {"path": str(SAMPLE)})
@@ -199,12 +194,11 @@ def main() -> int:
         except Bail:
             part_a_ok = False
         finally:
-            if HAVE_MCP and part_a_ok:
+            if part_a_ok:
                 print("Part B: stdio proxy over the real MCP protocol")
                 run_stdio_part(pump)
             else:
-                print("Part B: skipped (the «mcp» SDK is not installed)" if not HAVE_MCP
-                      else "Part B: skipped (Part A failed)")
+                print("Part B: skipped (Part A failed)")
             server.stop()
             window._mcp_server = None
             window.session.doc = None
@@ -215,52 +209,90 @@ def main() -> int:
 
 
 def run_stdio_part(pump) -> None:
-    """Launch the shim as a subprocess and speak MCP over its stdio."""
-    async def roundtrip():
-        from mcp import ClientSession, StdioServerParameters
-        from mcp.client.stdio import stdio_client
-        params = StdioServerParameters(command=sys.executable, args=[str(SHIM_PATH)])
-        async with stdio_client(params) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                tools = await session.list_tools()
-                names = {tool.name for tool in tools.tools}
-                result = await session.call_tool("get_project_summary", {})
-                payload = None
-                for block in result.content:
-                    text = getattr(block, "text", None)
-                    if text:
-                        try:
-                            payload = json.loads(text)
-                            break
-                        except json.JSONDecodeError:
-                            continue
-                return names, payload
+    """Launch the shim as a subprocess and speak MCP over its stdio.
 
-    box = {}
+    A stdlib JSON-RPC client: the shim needs no SDK, and passing the whole
+    environment explicitly guarantees the shim sees the same data dir (the
+    official SDK client otherwise inherits only a safe subset of variables)."""
+    import subprocess
 
-    def worker():
+    env = dict(os.environ)
+    proc = subprocess.Popen([sys.executable, str(SHIM_PATH)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=env, cwd=str(ROOT))
+    lines: list[str] = []
+
+    def reader():
         try:
-            box["result"] = asyncio.run(roundtrip())
-        except Exception as exc:  # noqa: BLE001
-            box["result"] = ("error", exc)
+            for raw in proc.stdout:
+                lines.append(raw.decode("utf-8", "replace"))
+        except OSError:
+            pass
 
-    thread = threading.Thread(target=worker)
-    thread.start()
-    deadline = time.time() + 90
-    while thread.is_alive() and time.time() < deadline:
-        pump(2)
-    thread.join(timeout=5)
-    pump()
-    result = box.get("result")
-    if isinstance(result, tuple) and result and result[0] == "error":
-        check("stdio MCP roundtrip", False, result[1])
-        return
-    names, payload = result
-    check("stdio MCP lists the application tools", len(names) >= 70, f"{len(names)} tools")
-    check("stdio MCP call works", bool(payload and payload.get("ok")), payload)
-    check("stdio MCP returns project data", bool(payload and payload.get("data", {}).get("actions", 0) > 3),
-          payload)
+    threading.Thread(target=reader, daemon=True).start()
+
+    def send(obj: dict) -> None:
+        proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+
+    def wait_for(match, timeout: float = 60.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            while lines:
+                line = lines.pop(0).strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if match(message):
+                    return message
+            if proc.poll() is not None and not lines:
+                return None
+            pump(2)
+        return None
+
+    try:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                         "clientInfo": {"name": "smoke_mcp", "version": "0"}}})
+        init = wait_for(lambda m: m.get("id") == 1)
+        if not check("stdio MCP initialize", bool(init and "result" in init), init):
+            return
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        listed = wait_for(lambda m: m.get("id") == 2)
+        names = set()
+        if listed and "result" in listed:
+            names = {tool["name"] for tool in listed["result"].get("tools", [])}
+        check("stdio MCP lists the application tools", len(names) >= 70, f"{len(names)} tools")
+        check("stdio MCP lists the local tools", {"launch_app", "app_status"} <= names,
+              sorted(names)[:5])
+        send({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+              "params": {"name": "get_project_summary", "arguments": {}}})
+        called = wait_for(lambda m: m.get("id") == 3, timeout=90)
+        payload = None
+        if called and "result" in called:
+            for block in called["result"].get("content", []):
+                if block.get("type") == "text":
+                    try:
+                        payload = json.loads(block.get("text", ""))
+                        break
+                    except ValueError:
+                        continue
+        check("stdio MCP call works", bool(payload and payload.get("ok")), called)
+        check("stdio MCP returns project data",
+              bool(payload and payload.get("data", {}).get("actions", 0) > 3), payload)
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 def finish() -> int:

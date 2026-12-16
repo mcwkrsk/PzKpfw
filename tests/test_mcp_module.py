@@ -1,8 +1,10 @@
-"""The «mcp» module (1.5.0): the Qt panel and the stdio shim proxy logic.
+"""The «mcp» module (1.5.1): the Qt panel, the stdio shim proxy logic and the
+client configurations.
 
 The shim is tested against a real in-process application server over real
-sockets; the panel is tested with a minimal ModuleAPI stand-in. Skipped when
-PySide6 (panel) or the «mcp» SDK (tool registration) is missing.
+sockets; the panel is tested with a minimal ModuleAPI stand-in. The panel tests
+are skipped when PySide6 is missing; the optional SDK client test is skipped
+when the «mcp» SDK is missing (the shim itself needs no SDK).
 """
 import importlib
 import json
@@ -128,6 +130,43 @@ class McpPanelTests(unittest.TestCase):
         self.assertFalse(self.server.enabled)
         self.assertFalse(self.panel.enable_box.isChecked())
 
+    def test_enable_choice_persists_between_launches(self):
+        # «Разрешить управление» is a setting now (mcp_enabled, 1.5.1): an
+        # application started by the stdio proxy must not ask for the click again.
+        from is2_re.automation import Controller
+        again = Controller(self.window)
+        self.assertFalse(again.enabled)          # off by default, fresh settings
+        again.enabled = True
+        third = Controller(self.window)          # the next "launch"
+        self.assertTrue(third.enabled)           # restored from the settings
+        self.panel.enable_box.setChecked(True)
+        self.pump()
+        self.assertTrue(self.server.enabled)
+        fourth = Controller(self.window)
+        self.assertTrue(fourth.enabled)
+        self.panel._disable()                    # «Отключить» saves false at once
+        self.pump()
+        self.assertFalse(self.server.enabled)
+        fifth = Controller(self.window)
+        self.assertFalse(fifth.enabled)
+
+    def test_disabled_app_message_names_the_panel(self):
+        # The refusal carries human words: where to click. _Server.dispatch()
+        # answers MCP_DISABLED_IN_APP before touching the GUI thread, so it is
+        # safe to call directly here. The wording is checked in Russian (the
+        # source language), whatever the process-wide locale happens to be.
+        from is2_re import i18n
+        previous = i18n.get_language()
+        try:
+            i18n.set_language("ru", persist=False)
+            self.server.enabled = False
+            answer = self.server.server.dispatch("app_status", {})
+        finally:
+            i18n.set_language(previous, persist=False)
+        self.assertEqual(answer["error"]["code"], "MCP_DISABLED_IN_APP")
+        self.assertIn("Разрешить управление", answer["error"]["message"])
+        self.assertIn("панель MCP", answer["error"]["message"])
+
     def test_confirm_dangerous_binding(self):
         self.panel.confirm_box.setChecked(False)
         self.pump()
@@ -147,14 +186,21 @@ class McpPanelTests(unittest.TestCase):
         self.server.enabled = False
 
     def test_config_copies_valid_json(self):
-        from mcp_module.qt_panel import SHIM_PATH
+        from mcp_module.config import SHIM_PATH
         self.assertTrue(SHIM_PATH.is_file(), SHIM_PATH)
         self.panel._copy_config("claude_desktop")
         text = QApplication.clipboard().text()
         config = json.loads(text)
         self.assertIn("mcpServers", config)
         entry = config["mcpServers"]["pzkpfw"]
-        self.assertEqual(entry["args"], [str(SHIM_PATH)])
+        # The stdio proxy needs a console Python and UTF-8 mode (1.5.1).
+        self.assertEqual(entry["args"], ["-X", "utf8", str(SHIM_PATH)])
+        self.assertNotIn("pythonw", Path(entry["command"]).name.lower())
+        self.panel._copy_config("opencode")
+        config = json.loads(QApplication.clipboard().text())
+        server = config["mcp"]["servers"]["pzkpfw"]
+        self.assertEqual(server["type"], "local")
+        self.assertEqual(server["command"], [entry["command"], "-X", "utf8", str(SHIM_PATH)])
         self.panel._copy_cli()
         cli = QApplication.clipboard().text()
         self.assertTrue(cli.startswith("claude mcp add pzkpfw -- "))
@@ -305,24 +351,154 @@ class ShimProxyTests(unittest.TestCase):
             self.server.controller.tools.pop("mcp_test_slow", None)
 
     @unittest.skipUnless(HAVE_MCP, "the «mcp» SDK is not installed")
-    def test_register_tools_uses_the_application_schema(self):
+    def test_sdk_client_lists_and_calls_over_stdio(self):
+        # An independent check of our stdio protocol: the official SDK client
+        # talks to the shim over real pipes. The full environment is passed on
+        # purpose: the SDK otherwise inherits only a safe subset (no
+        # XDG_DATA_HOME), which would hide the application's discovery folder.
         import asyncio
-        from mcp.server.fastmcp import FastMCP
-        info = self.shim._discover()
-        base = f"http://{info['host']}:{info['port']}"
-        _status, answer = self.shim._http_json(base + "/tools", token=info["token"], timeout=5.0)
-        specs = answer["tools"]
-        mcp = FastMCP("test")
-        count = self.shim._register_tools(mcp, info, specs)
-        self.assertEqual(count, len(specs))
-        listed = asyncio.run(mcp.list_tools())
-        self.assertEqual({t.name for t in listed}, {s["name"] for s in specs})
-        by_name = {t.name: t for t in listed}
-        self.assertTrue(by_name["get_project_summary"].annotations.readOnlyHint)
-        self.assertTrue(by_name["delete_action"].annotations.destructiveHint)
-        text = self.run_pumped(lambda: asyncio.run(mcp._tool_manager.call_tool("get_project_summary", {})))
-        payload = json.loads(text)   # the wrapper returns the app answer as JSON text
+        from mcp import ClientSession
+        from mcp.client.stdio import StdioServerParameters, stdio_client
+        from mcp_module.config import SHIM_PATH
+
+        async def roundtrip():
+            params = StdioServerParameters(command=sys.executable, args=[str(SHIM_PATH)],
+                                           env=dict(os.environ))
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+                    result = await session.call_tool("get_project_summary", {})
+                    return {tool.name for tool in tools.tools}, result
+
+        names, result = self.run_pumped(lambda: asyncio.run(roundtrip()), timeout=90)
+        self.assertGreaterEqual(len(names), 70)
+        self.assertIn("launch_app", names)
+        self.assertIn("app_status", names)
+        self.assertFalse(result.isError, result)
+        payload = None
+        for block in result.content:
+            text = getattr(block, "text", None)
+            if text:
+                try:
+                    payload = json.loads(text)
+                    break
+                except json.JSONDecodeError:
+                    continue
+        self.assertIsNotNone(payload)
         self.assertTrue(payload["ok"], payload)
+        self.assertGreater(payload["data"]["actions"], 3)
+
+
+class ClientConfigTests(unittest.TestCase):
+    """The configurations the panel copies and get_mcp_config returns (1.5.1)."""
+
+    def setUp(self):
+        _ensure_module_path()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fake_runtime(self, with_python: bool) -> Path:
+        runtime = self.root / "папка с пробелами" / "runtime"
+        runtime.mkdir(parents=True)
+        pythonw = runtime / "pythonw.exe"
+        pythonw.write_bytes(b"")
+        if with_python:
+            (runtime / "python.exe").write_bytes(b"")
+        return pythonw
+
+    def test_pythonw_is_replaced_by_console_python(self):
+        from mcp_module.config import client_config, console_python
+        pythonw = self._fake_runtime(with_python=True)
+        command, warning = console_python(str(pythonw))
+        self.assertEqual(Path(command).name, "python.exe")
+        self.assertEqual(warning, "")
+        config, warning = client_config("claude_desktop", executable=str(pythonw))
+        entry = config["mcpServers"]["pzkpfw"]
+        self.assertEqual(entry["command"], command)
+        self.assertEqual(warning, "")
+
+    def test_missing_console_python_warns(self):
+        from mcp_module.config import console_python
+        pythonw = self._fake_runtime(with_python=False)
+        command, warning = console_python(str(pythonw))
+        self.assertEqual(command, str(pythonw))     # best effort, but the panel must warn
+        self.assertTrue(warning.strip())
+
+    def test_opencode_format_is_a_local_command_list(self):
+        from mcp_module.config import client_config
+        shim = self.root / "модули с пробелами" / "shim.py"
+        shim.parent.mkdir(parents=True)
+        shim.write_text("", encoding="utf-8")
+        config, _warning = client_config("opencode", executable=r"C:\путь\python.exe",
+                                         shim_path=shim)
+        server = config["mcp"]["servers"]["pzkpfw"]
+        self.assertEqual(server["type"], "local")
+        self.assertEqual(server["command"], [r"C:\путь\python.exe", "-X", "utf8", str(shim)])
+        # JSON round trip: spaces and Cyrillic survive.
+        again = json.loads(json.dumps(config, ensure_ascii=False))
+        self.assertEqual(again, config)
+
+    def test_other_clients_keep_their_shapes(self):
+        from mcp_module.config import cli_command, client_config
+        shim = self.root / "shim.py"
+        config, _w = client_config("vscode", executable="python", shim_path=shim)
+        self.assertEqual(config["servers"]["pzkpfw"]["args"], ["-X", "utf8", str(shim)])
+        config, _w = client_config("cursor", executable="python", shim_path=shim)
+        self.assertEqual(config["mcpServers"]["pzkpfw"]["args"], ["-X", "utf8", str(shim)])
+        cli = cli_command(executable="python", shim_path=shim)
+        self.assertTrue(cli.startswith("claude mcp add pzkpfw -- "))
+        self.assertIn("-X utf8", cli)
+        self.assertIn(str(shim), cli)
+
+
+class GetMcpConfigToolTests(unittest.TestCase):
+    """get_mcp_config returns the same configuration as the panel."""
+
+    def test_tool_returns_all_clients(self):
+        sys.path.insert(0, str(REPO / "src"))
+        from is2_re.automation import tools_modules
+        config = tools_modules.mcp_client_config()
+        self.assertIn("mcpServers", config["claude_desktop"])
+        self.assertIn("mcpServers", config["cursor"])
+        self.assertIn("servers", config["vscode"])
+        server = config["opencode"]["mcp"]["servers"]["pzkpfw"]
+        self.assertEqual(server["type"], "local")
+        self.assertEqual(server["command"][:2], [server["command"][0], "-X"])
+        self.assertIn("-X utf8", config["claude_cli"])
+        self.assertEqual(json.loads(config["json"]), config["claude_desktop"])
+        # The registry serves exactly this configuration.
+        from is2_re.automation import Controller
+        controller = Controller(None)
+        tool = controller.tools["get_mcp_config"]
+        self.assertEqual(tool.func({}), config)
+
+
+class ToolsCatalogTests(unittest.TestCase):
+    """modules/mcp/tools.json is generated from the registry (1.5.1)."""
+
+    def test_tools_json_matches_the_registry(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import build_mcp_catalog
+        catalog = build_mcp_catalog.build()
+        on_disk = json.loads((MODULES_MCP / "tools.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk, catalog)
+        names = [tool["name"] for tool in catalog["tools"]]
+        self.assertEqual(len(names), len(set(names)), "duplicate tool names")
+        for tool in catalog["tools"]:
+            self.assertEqual(tool["inputSchema"].get("type"), "object", tool["name"])
+            self.assertIn("readOnlyHint", tool["annotations"], tool["name"])
+        self.assertIn("launch_app", names)
+        self.assertIn("app_status", names)
+
+    def test_build_script_check_passes(self):
+        import subprocess
+        result = subprocess.run([sys.executable, str(REPO / "tools" / "build_mcp_catalog.py"),
+                                 "--check"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

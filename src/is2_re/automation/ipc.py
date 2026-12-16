@@ -165,10 +165,11 @@ class _Server(ThreadingHTTPServer):
         """Marshal one call into the GUI thread and wait for its answer."""
         controller = self.controller
         if not controller.enabled:
+            from ..i18n import tr
             return {"ok": False, "state": {},
                     "error": {"code": "MCP_DISABLED_IN_APP",
-                              "message": "MCP control is disabled in the application; turn on "
-                                         "«Разрешить управление» in the MCP panel"},
+                              "message": tr("Откройте панель MCP в PzKpfw и включите "
+                                            "«Разрешить управление»")},
                     "text": "MCP_DISABLED_IN_APP: control is disabled in the application"}
         controller.client_last_seen = time.time()
         tool = controller.tools.get(name)

@@ -1423,5 +1423,15 @@
   "отчёт в DOCX": "informe DOCX",
   "схему СПД": "esquema SPD",
   "формы спецификаций": "formularios de especificación",
-  "Операция WERDEN удалит данные из проекта. Продолжить?": "La operación WERDEN eliminará datos del proyecto. ¿Continuar?"
+  "Операция WERDEN удалит данные из проекта. Продолжить?": "La operación WERDEN eliminará datos del proyecto. ¿Continuar?",
+  "OpenCode": "OpenCode",
+  "AI-клиент (Claude, Cursor, VS Code, OpenCode) может читать проект и вносить правки по протоколу MCP. Правки — одна отмена (Ctrl+Z) на вызов; опасные операции подтверждает человек в окне PzKpfw.": "Un cliente de IA (Claude, Cursor, VS Code, OpenCode) puede leer el proyecto y hacer cambios mediante MCP. Los cambios son un paso de deshacer (Ctrl+Z) por llamada; las operaciones peligrosas las confirma una persona en la ventana de PzKpfw.",
+  "Не найден python.exe рядом с pythonw.exe: укажите в конфиге консольный Python (python.exe), иначе MCP-клиент не получит вывод прокси.": "No se encontró python.exe junto a pythonw.exe: indique en la configuración un Python de consola (python.exe), o el cliente MCP no recibirá la salida del proxy.",
+  "Откройте панель MCP в PzKpfw и включите «Разрешить управление»": "Abra el panel MCP en PzKpfw y active «Permitir el control»",
+  "MCP: {what} скопировано в буфер обмена": "MCP: {what} copiado al portapapeles",
+  "конфигурация Claude Desktop": "configuración de Claude Desktop",
+  "конфигурация Cursor": "configuración de Cursor",
+  "конфигурация VS Code": "configuración de VS Code",
+  "конфигурация OpenCode": "configuración de OpenCode",
+  "команда claude mcp add": "comando «claude mcp add»"
 }
