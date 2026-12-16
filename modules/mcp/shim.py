@@ -570,10 +570,14 @@ def _ensure_app(project_path: str | None = None):
             return None, {"code": "APP_STARTING",
                           "message": "PzKpfw запускается, но ещё не открыл сервер; повторите вызов",
                           "retry_after": _retry_after(_read_pending())}
-        info = _wait_for_app(time.time())
-        if info is not None:
+    # Final look before spawning: a concurrent shim may have finished its
+    # launch and cleared the record between our last discovery and now —
+    # spawning then would open a second window (ТЗ §2).
+    info = _discover()
+    if info is not None:
+        if claimed:
             _clear_pending()
-            return info, None
+        return info, None
     process = _spawn(argv, cwd, env)
     if process is None:
         _clear_pending()

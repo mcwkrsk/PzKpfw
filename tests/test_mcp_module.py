@@ -435,7 +435,10 @@ class ShimCleanupTests(unittest.TestCase):
     def test_orphaned_claim_temp_files_are_swept(self):
         # A temp file older than a few minutes can only be an orphan of a
         # shim killed mid-claim; a young one belongs to a running claim.
-        old = self.data / f"launch.pending.{os.getpid()}.tmp"
+        # The orphan carries a FOREIGN pid: _claim_pending only ever touches
+        # its own temp name, so only the sweep can remove this file — the
+        # assertion below genuinely tests the sweep.
+        old = self.data / "launch.pending.424242.tmp"
         old.write_text("junk", encoding="utf-8")
         past = time.time() - 600
         os.utime(old, (past, past))
