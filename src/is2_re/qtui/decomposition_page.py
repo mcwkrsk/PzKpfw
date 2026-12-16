@@ -130,11 +130,18 @@ class DecompositionPage(QWidget):
         if not path:
             return
         try:
-            Path(path).write_text(diagram_svg(self.doc, self.focus, show_codes=self.codes.isChecked(),
-                                              show_symbols=self.symbols.isChecked()), encoding="utf-8")
-            self.window.show_status(tr("Схема SVG сохранена: {path}").format(path=path))
+            self.export_svg(path)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, tr("Экспорт"), str(exc))
+
+    def export_svg(self, path) -> str:
+        """Write the current decomposition sheet as SVG. No dialogs; returns the path."""
+        if self.doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        Path(path).write_text(diagram_svg(self.doc, self.focus, show_codes=self.codes.isChecked(),
+                                          show_symbols=self.symbols.isChecked()), encoding="utf-8")
+        self.window.show_status(tr("Схема SVG сохранена: {path}").format(path=path))
+        return str(path)
 
     def export_all(self):
         if self.doc is None:
@@ -142,18 +149,32 @@ class DecompositionPage(QWidget):
         folder = QFileDialog.getExistingDirectory(self, tr("Папка для диаграмм SVG"))
         if not folder:
             return
+        targets = self._export_targets(folder)
+        if any(p.exists() for p, _ in targets) and QMessageBox.question(
+                self, tr("Экспорт"), tr("Некоторые SVG-файлы уже существуют. Перезаписать?")) != QMessageBox.Yes:
+            return
+        try:
+            self.export_all_svg(folder)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr("Экспорт"), str(exc))
+
+    def _export_targets(self, folder):
         targets = [(Path(folder) / "00_full_diagram.svg", None)]
         for ident in self._keys[1:]:
             code = action_code(self.doc.action(ident))
             safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", code).strip("._") or "action"
             targets.append((Path(folder) / f"sheet_{ident}_{safe}.svg", ident))
-        if any(p.exists() for p, _ in targets) and QMessageBox.question(
-                self, tr("Экспорт"), tr("Некоторые SVG-файлы уже существуют. Перезаписать?")) != QMessageBox.Yes:
-            return
-        try:
-            for path, ident in targets:
-                path.write_text(diagram_svg(self.doc, ident, show_codes=self.codes.isChecked(),
-                                            show_symbols=self.symbols.isChecked()), encoding="utf-8")
-            self.window.show_status(tr("Сохранено SVG-файлов: {count}").format(count=len(targets)))
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, tr("Экспорт"), str(exc))
+        return targets
+
+    def export_all_svg(self, folder) -> int:
+        """Write every sheet (full diagram + one file per sheet) into ``folder``.
+        No dialogs; returns the number of files. Overwrites silently - the caller
+        confirms (the button asks, MCP requires overwrite=True)."""
+        if self.doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        targets = self._export_targets(folder)
+        for path, ident in targets:
+            path.write_text(diagram_svg(self.doc, ident, show_codes=self.codes.isChecked(),
+                                        show_symbols=self.symbols.isChecked()), encoding="utf-8")
+        self.window.show_status(tr("Сохранено SVG-файлов: {count}").format(count=len(targets)))
+        return len(targets)

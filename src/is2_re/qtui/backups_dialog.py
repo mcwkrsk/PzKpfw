@@ -62,9 +62,13 @@ class BackupsDialog(QDialog):
                                 tr("Заменить файл проекта выбранной копией? Несохранённые изменения будут потеряны.")) != QMessageBox.Yes:
             return
         try:
-            restore_project_backup(record.path, self.path, overwrite=True)
-            self.window.session.open(self.path)
-            self.window.show_status(tr("Проект восстановлен из резервной копии"))
+            self.restore_backup(record)
             self.accept()
         except Exception as exc:
             QMessageBox.warning(self, tr("Резервные копии"), str(exc))
+
+    def restore_backup(self, record):
+        """No dialogs: replace the project file with the backup copy and reopen it."""
+        restore_project_backup(record.path, self.path, overwrite=True)
+        self.window.session.open(self.path)
+        self.window.show_status(tr("Проект восстановлен из резервной копии"))

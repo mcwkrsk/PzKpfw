@@ -106,11 +106,16 @@ class _Page(QWidget):
         return self.window.session.doc
 
     def change(self, text, edit):
+        """With a dialog on error: the buttons use this."""
         try:
-            result = self.window.session.change(text, edit)
+            return self.apply_change(text, edit)
         except Exception as exc:
             QMessageBox.warning(self, tr("Ошибка"), str(exc))
             return None
+
+    def apply_change(self, text, edit):
+        """session.change without any dialog: exceptions propagate to the caller."""
+        result = self.window.session.change(text, edit)
         self.window.show_status(text)
         return result
 
@@ -250,15 +255,31 @@ class ParamsPage(_Page):
         data = self._dialog()
         if data is None:
             return
-        obj = data.pop("o")
-        data["codingType"] = "1"
+        self.create_parameter(data)
+
+    def create_parameter(self, data) -> str:
+        """One undoable edit: a new parameter. ``data`` keys: name, sign, group,
+        number, o (object id or ''). No dialogs; the button dialog fills this in."""
+        doc = self.doc
+        if doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        sign = str(data.get("sign", "")).strip()
+        if not sign:
+            raise ValueError(tr("Укажите обозначение параметра."))
+        obj = data.pop("o", "")
+        attributes = {"name": str(data.get("name", "")).strip(), "sign": sign,
+                      "group": str(data.get("group", "5")), "number": str(data.get("number", "1")),
+                      "codingType": "1"}
 
         def edit(doc):
-            ident = doc.add_parameter(data)
+            ident = doc.add_parameter(attributes)
             if obj:
                 doc.set_parameter_object(ident, obj)
             return ident
-        self.change(tr("Создан параметр {sign}").format(sign=data["sign"]), edit)
+        result = self.apply_change(tr("Создан параметр {sign}").format(sign=sign), edit)
+        if not isinstance(result, str):
+            raise ValueError(tr("Параметр не создан"))
+        return result
 
     def edit_parameter(self):
         ident = self._selected()
@@ -268,8 +289,22 @@ class ParamsPage(_Page):
         data = self._dialog(node)
         if data is None:
             return
-        obj = data.pop("o")
-        changes = {k: v for k, v in data.items() if v != node.get(k, "")}
+        self.update_parameter_action(ident, data)
+
+    def update_parameter_action(self, ident, data) -> None:
+        """One undoable edit: change name/sign/group/number and the object link."""
+        doc = self.doc
+        if doc is None or doc.parameter(ident) is None:
+            raise ValueError(tr("Параметр не найден"))
+        sign = str(data.get("sign", "")).strip()
+        if not sign:
+            raise ValueError(tr("Укажите обозначение параметра."))
+        node = doc.parameter(ident)
+        obj = data.pop("o", node.get("o", ""))
+        changes = {"name": str(data.get("name", "")).strip(), "sign": sign,
+                   "group": str(data.get("group", node.get("group", "5"))),
+                   "number": str(data.get("number", node.get("number", "1")))}
+        changes = {k: v for k, v in changes.items() if v != node.get(k, "")}
         current = node.get("o", "")
 
         def edit(doc):
@@ -277,7 +312,7 @@ class ParamsPage(_Page):
                 doc.update_parameter(ident, **changes)
             if obj != current and not (obj == "" and current == "0"):
                 doc.set_parameter_object(ident, obj or None)
-        self.change(tr("Изменён параметр {sign}").format(sign=data["sign"]), edit)
+        self.apply_change(tr("Изменён параметр {sign}").format(sign=sign), edit)
 
     def delete_parameter(self):
         ident = self._selected()
@@ -292,6 +327,18 @@ class ParamsPage(_Page):
         if QMessageBox.question(self, tr("Удаление параметра"),
                                 tr("Удалить параметр {sign} и его связи в матрице?").format(sign=sign)) != QMessageBox.Yes:
             return
+        self.delete_parameter_action(ident)
+
+    def delete_parameter_action(self, ident) -> None:
+        """One undoable edit: the parameter and its matrix cells. Refuses while
+        the conceptual model has content links (they may reference it)."""
+        doc = self.doc
+        if doc is None or doc.parameter(ident) is None:
+            raise ValueError(tr("Параметр не найден"))
+        content = doc.root.find("models/ConceptModel/content")
+        if content is not None and len(list(content)):
+            raise ValueError(tr("Параметр нельзя безопасно удалить: в концептуальной модели есть связи, которые могут на него ссылаться."))
+        sign = doc.parameter(ident).get("sign", ident)
 
         def edit(doc):
             matrix = doc.root.find("./models/primaryModel/matrix")
@@ -300,7 +347,7 @@ class ParamsPage(_Page):
                     if cell.get("e2") == ident:
                         matrix.remove(cell)
             doc.delete_parameter(ident)
-        self.change(tr("Удалён параметр {sign}").format(sign=sign), edit)
+        self.apply_change(tr("Удалён параметр {sign}").format(sign=sign), edit)
     
     def _resize_table(self):
         if not self._base_column_widths:
@@ -376,7 +423,20 @@ class ObjectsPage(_Page):
         name = QLineEdit(tr("Новый объект"))
         if FormDialog(self, tr("Новый объект"), [("name", tr("Название"), name)]).exec() != FormDialog.Accepted:
             return
-        self.change(tr("Создан объект {name}").format(name=name.text()), lambda doc: doc.add_object(name.text().strip()))
+        self.create_object(name.text())
+
+    def create_object(self, name) -> str:
+        """One undoable edit: a new object with the given name."""
+        if self.doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        name = str(name).strip()
+        if not name:
+            raise ValueError(tr("Название объекта не может быть пустым"))
+        result = self.apply_change(tr("Создан объект {name}").format(name=name),
+                                   lambda doc: doc.add_object(name))
+        if not isinstance(result, str):
+            raise ValueError(tr("Объект не создан"))
+        return result
 
     def rename_object(self):
         ident = self._selected()
@@ -386,8 +446,17 @@ class ObjectsPage(_Page):
         name = QLineEdit(node.get("name", ""))
         if FormDialog(self, tr("Объект"), [("name", tr("Название"), name)]).exec() != FormDialog.Accepted:
             return
-        self.change(tr("Изменён объект {name}").format(name=name.text()),
-                    lambda doc: doc.update_object(ident, name=name.text().strip()))
+        self.rename_object_action(ident, name.text())
+
+    def rename_object_action(self, ident, name) -> None:
+        """One undoable edit: the object name."""
+        if self.doc is None or self.doc.object(ident) is None:
+            raise ValueError(tr("Объект не найден"))
+        name = str(name).strip()
+        if not name:
+            raise ValueError(tr("Название объекта не может быть пустым"))
+        self.apply_change(tr("Изменён объект {name}").format(name=name),
+                          lambda doc: doc.update_object(ident, name=name))
 
     def delete_object(self):
         ident = self._selected()
@@ -400,7 +469,18 @@ class ObjectsPage(_Page):
             return
         if QMessageBox.question(self, tr("Объект"), tr("Удалить объект?")) != QMessageBox.Yes:
             return
-        self.change(tr("Удалён объект"), lambda doc: doc.delete_object(ident))
+        self.delete_object_action(ident)
+
+    def delete_object_action(self, ident) -> None:
+        """One undoable edit: the object. Refuses while parameters still use it."""
+        doc = self.doc
+        if doc is None or doc.object(ident) is None:
+            raise ValueError(tr("Объект не найден"))
+        used = [p.get("sign", "") for p in doc.params_node.findall("param") if p.get("o") == ident]
+        if used:
+            raise ValueError(tr("Объект используется параметрами: {names}. Сначала переназначьте их.").format(
+                names=", ".join(used[:12])))
+        self.apply_change(tr("Удалён объект"), lambda doc: doc.delete_object(ident))
 
 
 # ---- specifications (forms) -------------------------------------------------------------------------------
@@ -467,11 +547,18 @@ class SpecsPage(_Page):
         path, _ = QFileDialog.getSaveFileName(self, tr("Спецификации HTML"), "", "HTML (*.html)")
         if path:
             try:
-                from pathlib import Path
-                Path(path).write_text(form_html(self.doc), encoding="utf-8")
-                self.window.show_status(tr("Сохранено: {path}").format(path=path))
+                self.export_html(path)
             except OSError as exc:
                 QMessageBox.warning(self, tr("Экспорт"), str(exc))
+
+    def export_html(self, path) -> str:
+        """Write the specifications (forms A-D1) as HTML. No dialogs; returns the path."""
+        if self.doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        from pathlib import Path
+        Path(path).write_text(form_html(self.doc), encoding="utf-8")
+        self.window.show_status(tr("Сохранено: {path}").format(path=path))
+        return str(path)
 
 
 # ---- matrix -----------------------------------------------------------------------------------------------
@@ -563,7 +650,20 @@ class MatrixPage(_Page):
         chosen = menu.exec(self.view.viewport().mapToGlobal(self.view.visualRect(index).bottomLeft()))
         if chosen is None:
             return
-        marker = chosen.data()
+        self.set_matrix_cell(action, param, chosen.data())
+
+    def set_matrix_cell(self, action, param, marker) -> None:
+        """One undoable edit: the marker of the matrix cell (None removes the link).
+        No dialogs; the double-click menu picks the marker, MCP passes it directly."""
+        doc = self.doc
+        if doc is None or doc.action(action) is None or doc.parameter(param) is None:
+            raise ValueError(tr("Действие или параметр не найдены"))
+        node = doc.action(action)
+        if node.get("type") != "0":
+            raise ValueError(tr("Функции и аргументы ставятся только у элементов."))
+        matrix = doc.root.find("./models/primaryModel/matrix")
+        current = {c.get("char") for c in (matrix if matrix is not None else [])
+                   if c.get("e1") == action and c.get("e2") == param and c.get("type") == "4"}
 
         def edit(doc):
             for old in ("*", "+", "."):
@@ -571,7 +671,7 @@ class MatrixPage(_Page):
                     remove_primary_link(doc, action, param, old)
             if marker:
                 add_primary_link(doc, action, param, marker)
-        self.change(tr("Изменена связь в матрице"), edit)
+        self.apply_change(tr("Изменена связь в матрице"), edit)
 
     def export_csv(self):
         if self.doc is None:

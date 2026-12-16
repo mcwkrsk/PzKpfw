@@ -284,8 +284,195 @@ class SpdPage(QWidget):
         doc = self.doc
         if doc is None or doc.action(ident) is None or not text or text == doc.action(ident).get("name", ""):
             return
-        self._change(tr("Изменены свойства действия {code}").format(code=action_code(doc.action(ident))),
-                     lambda d: d.update_action(ident, name=text))
+        self.rename_action(ident, text)
+
+    # ---- dialog-free commands (used by the buttons and by the automation controller) ----
+    def create_action(self, parent_id, name, kind="elementary", formal="0") -> str:
+        """One undoable edit: a new action under ``parent_id`` (None = project root).
+        No dialogs here; the buttons ask first and then call this."""
+        name = " ".join(str(name).split())
+        if not name:
+            raise ValueError(tr("Название действия не может быть пустым"))
+
+        def edit(doc):
+            ident = doc.add_action(name, action_type="0", formalization=formal, parent_id=parent_id)
+            if kind != "elementary":
+                convert_action(doc, ident, kind)
+            return ident
+        result = self._apply(tr("Создано действие {name}").format(name=name), edit, select_result=True)
+        if not isinstance(result, str):
+            raise ValueError(tr("Действие не создано"))
+        return result
+
+    def insert_sibling_action(self, anchor_id, name, *, after=True) -> str:
+        """One undoable edit: a sibling next to ``anchor_id`` (before/after it)."""
+        name = " ".join(str(name).split())
+        if not name:
+            raise ValueError(tr("Название действия не может быть пустым"))
+
+        def edit(doc):
+            result = insert_sibling(doc, anchor_id, after=after, name=name)
+            return result["created_action_id"]
+        result = self._apply(tr("Добавлено соседнее действие"), edit, select_result=True)
+        if not isinstance(result, str):
+            raise ValueError(tr("Действие не создано"))
+        return result
+
+    def convert_selected_action(self, ident, kind):
+        """One undoable edit: the construction kind of an action (0/1/2/3)."""
+        if self.doc is None or self.doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        self._apply(tr("Преобразовано действие {code}").format(code=action_code(self.doc.action(ident))),
+                    lambda doc: convert_action(doc, ident, kind))
+
+    def set_alternative_labels_action(self, ident, labels):
+        """One undoable edit: the two branch labels of an alternative."""
+        if self.doc is None or self.doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        labels = [str(x) for x in labels][:2]
+        while len(labels) < 2:
+            labels.append("")
+        self._apply(tr("Подписи альтернативы {action_id}").format(action_id=action_code(self.doc.action(ident))),
+                    lambda doc: set_alternative_labels(doc, ident, labels))
+
+    def rename_action(self, ident, text):
+        """One undoable edit: the name of an action (whitespace squeezed)."""
+        text = " ".join(str(text).split())
+        doc = self.doc
+        if doc is None or doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        if not text:
+            raise ValueError(tr("Название действия не может быть пустым"))
+        self._apply(tr("Изменены свойства действия {code}").format(code=action_code(doc.action(ident))),
+                    lambda d: d.update_action(ident, name=text))
+
+    def set_action_properties(self, ident, *, name=None, formalization=None, status=None, mark=None):
+        """One undoable edit: inspector fields of an action; None values stay as they are."""
+        doc = self.doc
+        if doc is None or doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        changes = {}
+        if name is not None:
+            name = " ".join(str(name).split())
+            if not name:
+                raise ValueError(tr("Наименование не может быть пустым"))
+            changes["name"] = name
+        if formalization is not None:
+            changes["formalization"] = str(formalization)
+        if status is not None:
+            changes["status"] = str(status)
+        if mark is not None:
+            changes["mark"] = str(mark)
+        if not changes:
+            return
+        self._apply(tr("Изменены свойства действия {code}").format(code=action_code(doc.action(ident))),
+                    lambda d: d.update_action(ident, **changes))
+
+    def move_action(self, ident, direction):
+        """One undoable edit: move an action up/down among its siblings (direction: -1/+1)."""
+        if self.doc is None or self.doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        parent = self._parent(ident)
+        if parent is None:
+            raise ValueError(tr("У корневого действия нет соседей"))
+        direction = -1 if direction < 0 else 1
+
+        def edit(doc):
+            order = doc.sibling_order(parent)
+            index = order.index(ident)
+            target = index + direction
+            if 0 <= target < len(order):
+                order[index], order[target] = order[target], order[index]
+                doc.reorder_children(parent, order)
+        self._apply(tr("Изменён порядок действия {code}").format(code=action_code(self.doc.action(ident))), edit)
+
+    def delete_preview(self, ident) -> dict:
+        """What deleting ``ident`` would remove: the subtree, matrix cells and
+        conceptual-model links. Used by the confirmation dialog and by MCP."""
+        doc = self.doc
+        if doc is None or doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        subtree, stack = set(), [ident]
+        while stack:
+            current = stack.pop()
+            if current not in subtree:
+                subtree.add(current)
+                stack.extend(doc.composition_children(current))
+        content = doc.root.find("models/ConceptModel/content")
+        content_refs = [n for n in (list(content) if content is not None else []) if n.get("e1") in subtree]
+        matrix = doc.root.find("./models/primaryModel/matrix")
+        matrix_refs = [c for c in (list(matrix) if matrix is not None else []) if c.get("e1") in subtree]
+        return {"ident": ident, "code": action_code(doc.action(ident)), "subtree": sorted(subtree),
+                "subtree_count": len(subtree), "matrix_links": len(matrix_refs), "content_links": len(content_refs)}
+
+    def delete_action(self, ident) -> None:
+        """One undoable edit: the action with its subtree, matrix cells and content links.
+        The caller confirms first (see ``delete_preview``); no dialogs here."""
+        doc = self.doc
+        if doc is None or self.doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        preview = self.delete_preview(ident)
+        subtree = set(preview["subtree"])
+        content_refs = preview["content_links"]
+        code = preview["code"]
+        self.selected_id = self._parent(ident)
+
+        def edit(doc):
+            cells = doc.root.find("./models/primaryModel/matrix")
+            if cells is not None:
+                for cell in list(cells):
+                    if cell.get("e1") in subtree:
+                        cells.remove(cell)
+            doc.delete_action(ident, cascade=len(subtree) > 1, cascade_content=bool(content_refs))
+        self._apply(tr("Удалено действие {code}").format(code=code), edit)
+
+    def renumber_codes(self) -> None:
+        """One undoable edit: z-codes by tree depth and traversal order."""
+        if self.doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        self._apply(tr("Коды действий перенумерованы (PzKpfw)"), renumber_structure)
+
+    def link_parameter(self, ident, param_id, marker) -> None:
+        """One undoable edit: a matrix cell (function/argument/alternative argument)."""
+        doc = self.doc
+        if doc is None or doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        doc.parameter(param_id)
+        ident, param_id = ident, str(param_id)
+        if marker == "?":
+            import xml.etree.ElementTree as ET
+
+            def edit(d):
+                matrix = d.root.find("./models/primaryModel/matrix")
+                if matrix is None:
+                    return
+                if any(c.get("e1") == ident and c.get("e2") == param_id and c.get("char") == "63" for c in matrix):
+                    return
+                ET.SubElement(matrix, "AElement", {"e1": ident, "e3": "0", "e2": param_id, "id": "0", "name": "",
+                                                   "char": "63", "power": "1", "type": "4"})
+        else:
+            def edit(d):
+                add_primary_link(d, ident, param_id, marker)
+        self._apply(tr("Привязан параметр к действию"), edit)
+
+    def unlink_parameter(self, ident, param_id, marker) -> None:
+        """One undoable edit: remove a matrix cell."""
+        doc = self.doc
+        if doc is None or doc.action(ident) is None:
+            raise ValueError(tr("Действие не найдено"))
+        ident, param_id = ident, str(param_id)
+        if marker == "?":
+            def edit(d):
+                matrix = d.root.find("./models/primaryModel/matrix")
+                if matrix is None:
+                    return
+                for cell in list(matrix):
+                    if cell.get("e1") == ident and cell.get("e2") == param_id and cell.get("char") == "63":
+                        matrix.remove(cell)
+        else:
+            def edit(d):
+                remove_primary_link(d, ident, param_id, marker)
+        self._apply(tr("Удалена привязка параметра"), edit)
 
     def _tree_rename(self, item, column):
         item.setFlags(item.flags() | Qt.ItemIsEditable)
@@ -404,16 +591,21 @@ class SpdPage(QWidget):
         menu.exec(position)
 
     # ---- commands ----------------------------------------------------------------------------------
-    def _change(self, label_text, edit, select_result=False):
-        try:
-            result = self.window.session.change(label_text, edit)
-        except Exception as exc:
-            QMessageBox.warning(self, tr("Действие"), str(exc))
-            return None
+    def _apply(self, label_text, edit, select_result=False):
+        """session.change without any dialog: exceptions propagate to the caller.
+        Buttons use ``_change`` (which reports the error), MCP uses these commands."""
+        result = self.window.session.change(label_text, edit)
         if select_result and isinstance(result, str):
             self.select(result)
         self.status.emit(label_text)
         return result
+
+    def _change(self, label_text, edit, select_result=False):
+        try:
+            return self._apply(label_text, edit, select_result=select_result)
+        except Exception as exc:
+            QMessageBox.warning(self, tr("Действие"), str(exc))
+            return None
 
     def _ask_new_action(self, title, *, with_kind=True):
         name = QLineEdit(tr("Новое действие"))
@@ -437,13 +629,7 @@ class SpdPage(QWidget):
         if answer is None:
             return
         name, kind, formal = answer
-
-        def edit(doc):
-            ident = doc.add_action(name, action_type="0", formalization=formal, parent_id=parent_id)
-            if kind != "elementary":
-                convert_action(doc, ident, kind)
-            return ident
-        self._change(tr("Создано действие {name}").format(name=name), edit, select_result=True)
+        self.create_action(parent_id, name, kind, formal)
 
     def add_root(self):
         if self.doc is not None:
@@ -462,15 +648,33 @@ class SpdPage(QWidget):
             name_answer = self._ask_new_action(tr("Новое действие"), with_kind=False)
             if name_answer is None:
                 return
-            parent = self.selected_id
-
-            def edit(doc):
-                result = convert_action(doc, parent, "sequence", child_names=[name_answer[0], tr("Новое действие")])
-                return result["created_child_ids"][0]
-            self._change(tr("Действие {code} стало последовательностью").format(code=action_code(node)), edit,
-                         select_result=True)
+            self.add_child_into_element(self.selected_id, name_answer[0])
             return
         self._add(self.selected_id, tr("Новое действие"))
+
+    def add_child_into_element(self, parent_id, name) -> str:
+        """No dialogs: a child under an elementary parent turns the parent into a
+        sequence first (the same one undoable edit as the button, minus the question)."""
+        doc = self.doc
+        if doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        node = doc.action(parent_id)
+        if node is None:
+            raise ValueError(tr("Действие не найдено"))
+        name = " ".join(str(name).split())
+        if not name:
+            raise ValueError(tr("Название действия не может быть пустым"))
+        if node.get("type") != "0":
+            return self.create_action(parent_id, name)
+
+        def edit(doc):
+            result = convert_action(doc, parent_id, "sequence", child_names=[name, tr("Новое действие")])
+            return result["created_child_ids"][0]
+        result = self._apply(tr("Действие {code} стало последовательностью").format(code=action_code(node)),
+                             edit, select_result=True)
+        if not isinstance(result, str):
+            raise ValueError(tr("Действие не создано"))
+        return result
 
     def insert(self, after):
         if self.doc is None or not self.selected_id or self._parent(self.selected_id) is None:
@@ -478,19 +682,12 @@ class SpdPage(QWidget):
         answer = self._ask_new_action(tr("Вставка действия"), with_kind=False)
         if answer is None:
             return
-        anchor = self.selected_id
-
-        def edit(doc):
-            result = insert_sibling(doc, anchor, after=after, name=answer[0])
-            return result["created_action_id"]
-        self._change(tr("Добавлено соседнее действие"), edit, select_result=True)
+        self.insert_sibling_action(self.selected_id, answer[0], after=after)
 
     def convert(self, kind):
         if self.doc is None or not self.selected_id:
             return
-        ident = self.selected_id
-        self._change(tr("Преобразовано действие {code}").format(code=action_code(self.doc.action(ident))),
-                     lambda doc: convert_action(doc, ident, kind))
+        self.convert_selected_action(self.selected_id, kind)
 
     def alternative_labels(self):
         if self.doc is None or not self.selected_id:
@@ -504,61 +701,33 @@ class SpdPage(QWidget):
         dialog = FormDialog(self, tr("Варианты альтернативы"), [("a", tr("Вариант 1"), first), ("b", tr("Вариант 2"), second)])
         if dialog.exec() != FormDialog.Accepted:
             return
-        ident = self.selected_id
-        self._change(tr("Подписи альтернативы {action_id}").format(action_id=action_code(node)),
-                     lambda doc: set_alternative_labels(doc, ident, [first.text(), second.text()]))
+        self.set_alternative_labels_action(self.selected_id, [first.text(), second.text()])
 
     def move(self, direction):
         if self.doc is None or not self.selected_id:
             return
         ident = self.selected_id
-        parent = self._parent(ident)
-        if parent is None:
+        if self._parent(ident) is None:
             return
-
-        def edit(doc):
-            order = doc.sibling_order(parent)
-            index = order.index(ident)
-            target = index + direction
-            if 0 <= target < len(order):
-                order[index], order[target] = order[target], order[index]
-                doc.reorder_children(parent, order)
-        self._change(tr("Изменён порядок действия {code}").format(code=action_code(self.doc.action(ident))), edit)
+        self.move_action(ident, direction)
 
     def delete(self):
         if self.doc is None or not self.selected_id:
             return
         ident = self.selected_id
-        subtree, stack = set(), [ident]
-        while stack:
-            current = stack.pop()
-            if current not in subtree:
-                subtree.add(current)
-                stack.extend(self.doc.composition_children(current))
-        content = self.doc.root.find("models/ConceptModel/content")
-        content_refs = [n for n in (list(content) if content is not None else []) if n.get("e1") in subtree]
-        code = action_code(self.doc.action(ident))
+        preview = self.delete_preview(ident)
+        code = preview["code"]
         text = tr("Удалить действие {ident}?").format(ident=code)
-        if len(subtree) > 1:
-            text = tr("Удалить {code} вместе с вложенными действиями ({count})?").format(code=code, count=len(subtree) - 1)
-        matrix = self.doc.root.find("./models/primaryModel/matrix")
-        matrix_refs = [c for c in (list(matrix) if matrix is not None else []) if c.get("e1") in subtree]
-        if matrix_refs:
-            text += "\n\n" + tr("Связи с параметрами в матрице тоже удалятся: {count}.").format(count=len(matrix_refs))
-        if content_refs:
-            text += "\n\n" + tr("Вместе с ними удалятся связи концептуальной модели: {count}.").format(count=len(content_refs))
+        if preview["subtree_count"] > 1:
+            text = tr("Удалить {code} вместе с вложенными действиями ({count})?").format(
+                code=code, count=preview["subtree_count"] - 1)
+        if preview["matrix_links"]:
+            text += "\n\n" + tr("Связи с параметрами в матрице тоже удалятся: {count}.").format(count=preview["matrix_links"])
+        if preview["content_links"]:
+            text += "\n\n" + tr("Вместе с ними удалятся связи концептуальной модели: {count}.").format(count=preview["content_links"])
         if QMessageBox.question(self, tr("Удаление действия"), text) != QMessageBox.Yes:
             return
-        self.selected_id = self._parent(ident)
-
-        def edit(doc):
-            cells = doc.root.find("./models/primaryModel/matrix")
-            if cells is not None:
-                for cell in list(cells):
-                    if cell.get("e1") in subtree:
-                        cells.remove(cell)
-            doc.delete_action(ident, cascade=len(subtree) > 1, cascade_content=bool(content_refs))
-        self._change(tr("Удалено действие {code}").format(code=code), edit)
+        self.delete_action(ident)
 
     def renumber(self):
         if self.doc is None:
@@ -566,7 +735,7 @@ class SpdPage(QWidget):
         if QMessageBox.question(self, tr("Нумерация действий"),
                                 tr("Назначить коды вида z11, z21, z3.10 по глубине дерева и порядку обхода?")) != QMessageBox.Yes:
             return
-        self._change(tr("Коды действий перенумерованы (PzKpfw)"), renumber_structure)
+        self.renumber_codes()
 
 
 class Inspector(QWidget):
@@ -695,33 +864,14 @@ class Inspector(QWidget):
         if not name:
             QMessageBox.warning(self, tr("Действие"), tr("Наименование не может быть пустым"))
             return
-        ident = self.ident
-        changes = dict(name=name, formalization=self.formal.currentData(), status=self.status.currentData(),
-                       mark=self.mark.text())
-        self.page._change(tr("Изменены свойства действия {code}").format(code=action_code(doc.action(ident))),
-                          lambda d: d.update_action(ident, **changes))
+        self.page.set_action_properties(self.ident, name=name, formalization=self.formal.currentData(),
+                                        status=self.status.currentData(), mark=self.mark.text())
 
     def link(self, marker):
-        doc = self.page.doc
         pid = self.param.currentData()
-        if doc is None or not self.ident or not pid:
+        if self.page.doc is None or not self.ident or not pid:
             return
-        ident = self.ident
-        if marker == "?":
-            import xml.etree.ElementTree as ET
-
-            def edit(d):
-                matrix = d.root.find("./models/primaryModel/matrix")
-                if matrix is None:
-                    return
-                if any(c.get("e1") == ident and c.get("e2") == pid and c.get("char") == "63" for c in matrix):
-                    return
-                ET.SubElement(matrix, "AElement", {"e1": ident, "e3": "0", "e2": pid, "id": "0", "name": "",
-                                                   "char": "63", "power": "1", "type": "4"})
-        else:
-            def edit(d):
-                add_primary_link(d, ident, pid, marker)
-        self.page._change(tr("Привязан параметр к действию"), edit)
+        self.page.link_parameter(self.ident, pid, marker)
 
     def unlink(self):
         doc = self.page.doc
@@ -729,16 +879,4 @@ class Inspector(QWidget):
         if doc is None or not self.ident or row < 0:
             return
         pid, marker = self.links.item(row, 0).data(Qt.UserRole)
-        ident = self.ident
-        if marker == "?":
-            def edit(d):
-                matrix = d.root.find("./models/primaryModel/matrix")
-                if matrix is None:
-                    return
-                for cell in list(matrix):
-                    if cell.get("e1") == ident and cell.get("e2") == pid and cell.get("char") == "63":
-                        matrix.remove(cell)
-        else:
-            def edit(d):
-                remove_primary_link(d, ident, pid, marker)
-        self.page._change(tr("Удалена привязка параметра"), edit)
+        self.page.unlink_parameter(self.ident, pid, marker)
