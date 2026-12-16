@@ -519,13 +519,21 @@ class ClientConfigTests(unittest.TestCase):
 
     def test_cli_quotes_paths_with_spaces(self):
         # A Windows user folder routinely contains spaces (and Cyrillic): the
-        # «claude mcp add» line must quote each part, not join it raw.
+        # «claude mcp add» line must quote each part, not join it raw. The
+        # quoting is platform-aware: cmd needs double quotes (list2cmdline),
+        # POSIX sh uses single quotes (shlex.join).
+        import shlex
         from mcp_module.config import cli_command
         shim = self.root / "модули с пробелами" / "shim.py"
-        cli = cli_command(executable=r"C:\Users\Иван Петров\python.exe", shim_path=shim)
+        exe = r"C:\Users\Иван Петров\python.exe"
+        cli = cli_command(executable=exe, shim_path=shim)
         self.assertTrue(cli.startswith("claude mcp add pzkpfw -- "))
-        self.assertIn('"C:\\Users\\Иван Петров\\python.exe"', cli)
-        self.assertIn(f'"{shim}"', cli)
+        if os.name == "nt":
+            self.assertIn(f'"{exe}"', cli)
+            self.assertIn(f'"{shim}"', cli)
+        else:
+            self.assertIn(shlex.quote(exe), cli)
+            self.assertIn(shlex.quote(str(shim)), cli)
 
 
 class GetMcpConfigToolTests(unittest.TestCase):
