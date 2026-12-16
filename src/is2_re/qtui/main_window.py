@@ -262,6 +262,16 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel(tr("Готово · откройте .is2 или создайте проект"))
         self.statusBar().addWidget(self.status_label, 1)
         self.statusBar().addPermanentWidget(QLabel("Ctrl+S — " + tr("сохранить") + " · Ctrl+Z — " + tr("отменить")))
+        # MCP state indicator (1.5.0): visible while the «MCP» module keeps its server alive.
+        self.mcp_indicator = QLabel("")
+        self.mcp_indicator.setProperty("muted", True)
+        self.mcp_indicator.setToolTip(tr("Управление PzKpfw через MCP. «Отключить» — в панели «MCP-управление»."))
+        self.mcp_indicator.setVisible(False)
+        self.statusBar().addPermanentWidget(self.mcp_indicator)
+        self._mcp_timer = QTimer(self)
+        self._mcp_timer.setInterval(2000)
+        self._mcp_timer.timeout.connect(self._refresh_mcp_indicator)
+        self._mcp_timer.start()
         self.feedback = Feedback(self)
         self.assistant = Assistant(self)
 
@@ -333,6 +343,23 @@ class MainWindow(QMainWindow):
 
     def show_status(self, text):
         self.status_label.setText(text)
+
+    def _refresh_mcp_indicator(self):
+        """The status-bar MCP indicator: what an AI client may do right now (1.5.0)."""
+        server = getattr(self, "_mcp_server", None)
+        if server is None or not server.running:
+            self.mcp_indicator.setVisible(False)
+            return
+        if server.enabled:
+            if server.client_connected:
+                text = tr("MCP: AI-клиент управляет")
+            else:
+                text = tr("MCP: управление разрешено, клиент не подключён")
+        else:
+            text = tr("MCP: управление выключено")
+        if self.mcp_indicator.text() != text:
+            self.mcp_indicator.setText(text)
+        self.mcp_indicator.setVisible(True)
 
     def toggle_menu(self):
         self.side_menu.toggle()
@@ -454,17 +481,23 @@ class MainWindow(QMainWindow):
         if not target:
             target, _ = QFileDialog.getOpenFileName(self, tr("Открыть проект IS-2"), "",
                                                     "IS-2 (*.is2 *.xml);;" + tr("Все файлы") + " (*.*)")
-        if not target or not self._confirm_discard():
+        if not target:
+            return
+        if not self._confirm_discard():
             return
         try:
-            issues = self.session.open(target)
+            self.open_project(target)
         except Exception as exc:
             QMessageBox.critical(self, tr("Ошибка открытия"), str(exc))
-            return
+
+    def open_project(self, target) -> dict:
+        """No dialogs: open a project file, remember it, report status. Raises on error."""
+        issues = self.session.open(target)
         remember_recent_file(target)
         doc = self.session.doc
         self.show_status(tr("Открыт: {name} — {count} действий; замечаний: {issues}").format(
             name=Path(target).name, count=len(doc.actions), issues=len(issues)))
+        return {"path": str(target), "actions": len(doc.actions), "issues": issues}
 
     def new_coursework(self):
         if not self._confirm_discard():
@@ -478,12 +511,16 @@ class MainWindow(QMainWindow):
         if dialog.exec() != FormDialog.Accepted:
             return
         try:
-            doc = create_course_project(name.text(), root_title.text(), author=author.text())
+            self.create_project(name.text(), root_title.text(), author=author.text())
         except Exception as exc:
             QMessageBox.warning(self, tr("Новый проект"), str(exc))
-            return
+
+    def create_project(self, name, root_title, *, author="") -> dict:
+        """No dialogs: a new coursework project in memory (same fields as the dialog)."""
+        doc = create_course_project(name, root_title, author=author)
         self.session.adopt(doc, None, saved=False, kind="new")
         self.show_status(tr("Проект создан. Добавляйте действия, параметры и сохраняйте .is2 через Ctrl+S"))
+        return {"name": name, "root": root_title, "author": author}
 
     def save(self):
         if self.session.doc is None:
@@ -502,23 +539,40 @@ class MainWindow(QMainWindow):
             target += ".is2"
         return self._save_to(Path(target))
 
+    def save_project(self, path=None) -> bool:
+        """No dialogs: save to ``path`` (or the current file). Raises SessionError/
+        OSError with the reason; the buttons report it, MCP returns it as an error."""
+        if self.session.doc is None:
+            raise SessionError(tr("Сначала откройте проект."))
+        if path is not None:
+            target = Path(path)
+        elif self.session.path is not None:
+            target = Path(self.session.path)
+        else:
+            target = None
+        if target is None:
+            raise SessionError(tr("Укажите файл для сохранения."))
+        if target.suffix.lower() not in (".is2", ".xml"):
+            target = target.with_suffix(".is2")
+        backup = self.session.save(target)
+        remember_recent_file(target)
+        self.recovery.discard()
+        self.feedback.saved(target.name)
+        text = tr("Сохранено: {path}").format(path=target)
+        if backup is not None:
+            text += " · " + tr("резервная копия: {name}").format(name=backup.path.name)
+        self.show_status(text)
+        return True
+
     def _save_to(self, path):
         try:
-            backup = self.session.save(path)
+            return self.save_project(path)
         except SessionError as exc:
             QMessageBox.warning(self, tr("Проверка не пройдена"), str(exc))
             return False
         except Exception as exc:
             QMessageBox.critical(self, tr("Ошибка сохранения"), str(exc))
             return False
-        remember_recent_file(path)
-        self.recovery.discard()
-        self.feedback.saved(Path(path).name)
-        text = tr("Сохранено: {path}").format(path=path)
-        if backup is not None:
-            text += " · " + tr("резервная копия: {name}").format(name=backup.path.name)
-        self.show_status(text)
-        return True
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() and any(u.toLocalFile().lower().endswith((".is2", ".xml"))
@@ -606,16 +660,47 @@ class MainWindow(QMainWindow):
             if not self._confirm_discard():
                 return
             try:
-                doc = ProjectDocument.from_bytes(item.payload_path.read_bytes())
+                self.adopt_recovery(item)
             except Exception as exc:
                 QMessageBox.critical(self, tr("Восстановление"), str(exc))
                 return
-            source = Path(item.source) if item.source else None
-            doc.source_path = str(source) if source else None
-            self.session.adopt(doc, source, saved=False, kind="restore")
-            self.recovery.remove(item)
-            self.show_status(tr("Восстановлено: {name}. Сохраните проект.").format(name=item.title or tr("Новый проект")))
             return
+
+    def recovery_orphans(self) -> list:
+        """Unsaved-work copies left by previous runs (no dialogs)."""
+        try:
+            return self.recovery.orphans()
+        except OSError:
+            return []
+
+    def adopt_recovery(self, item) -> str:
+        """No dialogs: open an unsaved-work copy and remove it from the store."""
+        doc = ProjectDocument.from_bytes(item.payload_path.read_bytes())
+        source = Path(item.source) if item.source else None
+        doc.source_path = str(source) if source else None
+        self.session.adopt(doc, source, saved=False, kind="restore")
+        self.recovery.remove(item)
+        title = item.title or tr("Новый проект")
+        self.show_status(tr("Восстановлено: {name}. Сохраните проект.").format(name=title))
+        return title
+
+    def remove_recovery(self, item) -> None:
+        """No dialogs: delete an unsaved-work copy."""
+        self.recovery.remove(item)
+
+    def close_window(self):
+        """The tail of closeEvent without the question: stop autosave, drop recovery."""
+        self.autosave.reset()
+        self.autosave_writer.wait()
+        self.recovery.discard()
+        self.dock.shutdown()
+
+    def closeEvent(self, event):
+        if not getattr(self, "_mcp_closing", False) and not self._confirm_discard():
+            event.ignore()
+            return
+        self.close_window()
+        event.accept()
 
     # ---- menu -------------------------------------------------------------------------------------------
     def menu_entries(self):
@@ -636,8 +721,8 @@ class MainWindow(QMainWindow):
             ]),
             (tr("Последние файлы"), recent or [(tr("Нет последних файлов"), None)]),
             (tr("Проверка"), [
-                (tr("Проверить проект"), when(self.validate_project)),
-                (tr("Проверить модель"), when(self.check_model)),
+                (tr("Проверить проект"), when(self.show_validation)),
+                (tr("Проверить модель"), when(self.show_model_check)),
             ]),
             (tr("Экспорт"), [
                 (tr("Комплект проекта (схемы, формы, проверка)…"), when(self.export_kit)),
@@ -670,13 +755,20 @@ class MainWindow(QMainWindow):
             state=tr("включено") if self.autosave_to_file else tr("выключено")))
 
     def validate_project(self):
-        issues = self.session.doc.validate(deep=True)
+        """The deep validation issues of the open project ([] when it is correct).
+        No dialogs: the menu shows them, MCP gets the list."""
+        return self.session.doc.validate(deep=True)
+
+    def show_validation(self):
+        issues = self.validate_project()
         if not issues:
             QMessageBox.information(self, tr("Проверка"), tr("Проект корректен: ИС-2 сможет его открыть."))
         else:
             QMessageBox.warning(self, tr("Проверка"), "\n".join(issues[:40]))
 
     def check_model(self):
+        """The course-model checklist as a structure (counts, problem lists, remarks).
+        No dialogs: the menu shows them, MCP gets the structure."""
         report = course_checklist(self.session.doc)
         notes = [tr("Действий: {actions} (элементарных: {elementary}); параметров: {parameters}; объектов: {objects}").format(
             actions=report["actions"], elementary=report["elementary_actions"], parameters=report["parameters"],
@@ -687,7 +779,10 @@ class MainWindow(QMainWindow):
             data = report[key]
             notes.append(title + ": " + (", ".join(map(str, data[:12])) + ("…" if len(data) > 12 else "") if data else tr("нет")))
         notes.extend(report["remarks"])
-        QMessageBox.information(self, tr("Проверка модели"), "\n".join(notes))
+        return {"report": report, "notes": notes}
+
+    def show_model_check(self):
+        QMessageBox.information(self, tr("Проверка модели"), "\n".join(self.check_model()["notes"]))
 
     def _export(self, kind):
         from ..exports import write_export
@@ -696,19 +791,34 @@ class MainWindow(QMainWindow):
         if not target:
             return
         try:
-            write_export(self.session.doc, target, kind, source_path=self.session.path, overwrite=True)
+            self.export_to(kind, target)
             self.show_status(tr("Сохранено: {path}").format(path=target))
         except Exception as exc:
             QMessageBox.warning(self, tr("Ошибка экспорта"), str(exc))
+
+    def export_to(self, kind, target):
+        """No dialogs: write one of 'specifications' / 'primary-matrix' / 'report'."""
+        from ..exports import write_export
+        write_export(self.session.doc, target, kind, source_path=self.session.path, overwrite=True)
 
     def export_spd_svg(self):
         target, _ = QFileDialog.getSaveFileName(self, tr("Схема проекта SVG"), "", "SVG (*.svg)")
         if not target:
             return
-        page = self.pages["spd"]
+        try:
+            self.export_spd_svg_to(target)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr("Ошибка экспорта"), str(exc))
+
+    def export_spd_svg_to(self, target) -> str:
+        """No dialogs: the SPD scheme of the current sheet as SVG; returns the path."""
+        if self.session.doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        page = self.fresh_page("spd")
         scene = build_course_scene(self.session.doc, page.focus_id, max_depth=page.depth)
         Path(target).write_text(scene_svg(scene, selected=page.selected_id), encoding="utf-8")
         self.show_status(tr("Схема SVG сохранена: {path}").format(path=target))
+        return str(target)
 
     def export_kit(self):
         from ..exports import export_report
@@ -716,21 +826,34 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, tr("Папка комплекта проекта"))
         if not folder:
             return
-        doc = self.session.doc
-        path = Path(folder)
-        names = ("kursovoy_spd.svg", "kursovoy_decomposition.svg", "kursovoy_forms.html", "kursovoy_report.html", "kursovoy_check.json")
-        destinations = [path / name for name in names]
+        destinations = self._kit_targets(folder)
         if any(p.exists() for p in destinations) and QMessageBox.question(
                 self, tr("Экспорт"), tr("Некоторые файлы существуют. Перезаписать?")) != QMessageBox.Yes:
             return
         try:
-            documents = [scene_svg(build_course_scene(doc, max_depth=2)), scene_svg(build_course_scene(doc, max_depth=None)),
-                         form_html(doc), export_report(doc), json.dumps(course_checklist(doc), ensure_ascii=False, indent=2)]
-            for target, data in zip(destinations, documents):
-                target.write_text(data, encoding="utf-8")
-            self.show_status(tr("Комплект проекта сохранён: {path}").format(path=path))
+            self.export_kit_to(folder)
+            self.show_status(tr("Комплект проекта сохранён: {path}").format(path=folder))
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, tr("Экспорт"), str(exc))
+
+    def _kit_targets(self, folder):
+        names = ("kursovoy_spd.svg", "kursovoy_decomposition.svg", "kursovoy_forms.html", "kursovoy_report.html", "kursovoy_check.json")
+        return [Path(folder) / name for name in names]
+
+    def export_kit_to(self, folder):
+        """No dialogs: the whole project kit (SVG schemes, forms, HTML report, check JSON)."""
+        import json
+        from ..exports import export_report
+        from ..specifications import form_html
+        if self.session.doc is None:
+            raise ValueError(tr("Сначала откройте проект."))
+        doc = self.session.doc
+        destinations = self._kit_targets(folder)
+        documents = [scene_svg(build_course_scene(doc, max_depth=2)), scene_svg(build_course_scene(doc, max_depth=None)),
+                     form_html(doc), export_report(doc), json.dumps(course_checklist(doc), ensure_ascii=False, indent=2)]
+        for target, data in zip(destinations, documents):
+            target.write_text(data, encoding="utf-8")
+        return [str(p) for p in destinations]
 
     REPORT_COMMAND = "Отчёт по курсовой в DOCX…"      # registered by the «Помощник по курсовой» module
 

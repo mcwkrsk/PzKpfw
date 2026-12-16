@@ -1,17 +1,46 @@
 """Small widgets shared by the Qt pages."""
 from __future__ import annotations
 
+import inspect
+
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy,
-                               QStyle, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLayout, QPushButton,
+                               QMessageBox, QSizePolicy, QStyle, QVBoxLayout, QWidget)
 
 from ..i18n import tr
+
+
+def _click_guard(widget, slot):
+    """A clicked handler that calls ``slot`` and reports unexpected exceptions in a
+    dialog: without it an error inside a button slot vanishes into the Qt event
+    loop (invisible in a packaged app). The old per-page _change/change wrappers
+    did this; since 1.5.0 every button gets it centrally.
+
+    ``checked`` keeps PySide's signature adaptation working (it passes the bool
+    of a checkable button only to callables that accept one parameter); slots
+    with no parameters are called without it."""
+    try:
+        wanted = sum(1 for p in inspect.signature(slot).parameters.values()
+                     if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                                   inspect.Parameter.POSITIONAL_OR_KEYWORD))
+    except (TypeError, ValueError):
+        wanted = 1
+
+    def run(checked=False):
+        try:
+            if wanted:
+                slot(checked)
+            else:
+                slot()
+        except Exception as exc:  # noqa: BLE001 - the user must see the error
+            QMessageBox.warning(widget.window(), tr("Ошибка"), str(exc))
+    return run
 
 
 def button(text, slot=None, *, tooltip="", primary=False, checkable=False, flat=False, danger=False):
     widget = QPushButton(text)
     if slot is not None:
-        widget.clicked.connect(slot)
+        widget.clicked.connect(_click_guard(widget, slot))
     if tooltip:
         widget.setToolTip(tooltip)
     if primary:

@@ -17,21 +17,10 @@ from is2_re.decomposition import convert_action
 from is2_re.specifications import action_code
 from is2_re.werden import apply_tool  # WERDEN registry acts: same Pre/Post checks as text programs
 
-BLOCK_RE = re.compile(r"```pzkpfw-edit\s*\n(.*?)```", re.S)
+from is2_re.automation.vocab import (FORMAL, FORMAL_NAME, OBJECTS, OBJECT_NAME, ROLES, ROLE_NAME,  # noqa: F401
+                                     TYPES, TYPE_NAME)
 
-TYPES = {"элемент": "0", "element": "0", "альтернатива": "1", "alternative": "1",
-         "последовательность": "2", "sequence": "2"}
-TYPE_NAME = {"0": "элемент", "1": "альтернатива", "2": "последовательность", "3": "цикл"}
-FORMAL = {"ан.": "0", "ан": "0", "аналитическая": "0", "0": "0",
-          "э": "1", "эмпирическая": "1", "1": "1",
-          "ал.": "2", "ал": "2", "алгоритмическая": "2", "2": "2",
-          "с": "3", "статистическая": "3", "3": "3"}
-FORMAL_NAME = {"0": "аналитическая", "1": "эмпирическая", "2": "алгоритмическая", "3": "статистическая"}
-ROLES = {"*": "*", "функция": "*", "+": "+", "аргумент": "+", "?": "?", "аргумент альтернативы": "?"}
-ROLE_NAME = {"*": "функция", "+": "аргумент", "?": "аргумент альтернативы"}
-OBJECTS = {"узел": "2", "узел(виртуальный)": "2", "узел (виртуальный)": "2", "сборочная единица": "3",
-           "се": "3", "деталь": "4", "2": "2", "3": "3", "4": "4"}
-OBJECT_NAME = {"2": "Узел", "3": "Сборочная единица", "4": "Деталь"}
+BLOCK_RE = re.compile(r"```pzkpfw-edit\s*\n(.*?)```", re.S)
 
 
 class EditError(ValueError):
@@ -272,7 +261,7 @@ def _add(state: _State, op: dict):
         result = convert_action(doc, parent, target, child_names=["(временный)", "(временный)"])
         for temp in result["created_child_ids"]:
             apply_tool(doc, "delete_action", temp, cascade=True)
-    formal_default = {"0": "0", "1": "0", "2": "2"}[node_type]
+    formal_default = {"0": "0", "1": "0", "2": "2", "3": "0"}.get(node_type, "0")
     formal = _formal(op.get("formalization"), formal_default)
     if node_type == "2":
         formal = "2"

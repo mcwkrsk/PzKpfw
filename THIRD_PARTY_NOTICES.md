@@ -12,4 +12,7 @@ the actual runtime archive before publishing it.
 DOCX report export uses python-docx and Pillow; when running from sources they
 are installed separately (requirements.txt).
 
+The «MCP» module requires the official `mcp` Python SDK (MIT license); the
+module manager installs it on demand into the module folder.
+
 No original IS-2 binaries or proprietary runtime are included.

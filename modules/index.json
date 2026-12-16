@@ -14,9 +14,9 @@
         "qt",
         "tk"
       ],
-      "sha256": "7ed039f37c500755fe87c007ada5d94ea339fbc73d87e50681f3312d1f09793d",
-      "size": 118114,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.4.1/ai-assistant-1.3.1.zip"
+      "sha256": "889244a9ef422584d7291f9c76fb55b200f75c9d69c25be5ffda8872c36cc197",
+      "size": 116967,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/ai-assistant-1.3.1.zip"
     },
     {
       "id": "is2-check",
@@ -33,7 +33,25 @@
       ],
       "sha256": "80027a94a6057cb8262f4178a0d8e63210ea2ea5b039983aa2498eeb52a55066",
       "size": 151218,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.4.1/is2-check-1.4.0.zip"
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/is2-check-1.4.0.zip"
+    },
+    {
+      "id": "mcp",
+      "name": "MCP-управление",
+      "version": "1.5.0",
+      "min_app_version": "1.5.0",
+      "entry": "mcp_module:register",
+      "description": "Панель MCP: разрешает AI-клиенту (Claude, Cursor, VS Code) управлять PzKpfw через Model Context Protocol. Панель включает и выключает управление, показывает порт, статус подключения и журнал вызовов, копирует конфигурацию клиента. Всё выключено, пока человек не нажмёт «Разрешить управление»; опасные операции подтверждает человек.",
+      "author": "PzKpfw contributors",
+      "requirements": [
+        "mcp>=1.2,<2"
+      ],
+      "toolkits": [
+        "qt"
+      ],
+      "sha256": "8ed11e9d63fd626db1e237d3dd88ed7e5ade4bf7c50c73a9120ea0a8480b64e4",
+      "size": 23363,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/mcp-1.5.0.zip"
     },
     {
       "id": "werden",
@@ -50,7 +68,7 @@
       ],
       "sha256": "bc52433b3186757013c03134c2410b77b378d3648cc75ee5ae64c30ab25213bd",
       "size": 11556,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.4.1/werden-1.4.1.zip"
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/werden-1.4.1.zip"
     }
   ]
 }
