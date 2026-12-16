@@ -52,6 +52,9 @@ INSTRUCTIONS = ("PzKpfw tools drive the running PzKpfw editor for IS-2 projects 
 DISCOVERY_PREFIX = "mcp-"
 LAUNCH_WAIT = 25.0            # seconds to wait for a freshly started application
 PENDING_TTL = 90.0            # a launch record stops a second window for this long
+CLAIM_GRACE = 5.0             # an unreadable launch record younger than this is
+                              # another process's claim still being written: never
+                              # treat it as garbage
 PING_TIMEOUT = 4.0
 PROBE_TIMEOUT = 8.0
 CALL_TIMEOUT_MARGIN = 30.0    # the app-side dispatcher budget beyond the tool timeout
@@ -241,10 +244,19 @@ def _discover() -> dict | None:
     accumulate and every call does not ping dead ports one by one."""
     folder = _data_dir()
     try:
-        paths = sorted(folder.glob(f"{DISCOVERY_PREFIX}*.json"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
+        paths = list(folder.glob(f"{DISCOVERY_PREFIX}*.json"))
     except OSError:
         return None
+
+    def _mtime(path: Path) -> float:
+        # A concurrent cleanup may remove a file between the glob and this
+        # stat: sort such a file last instead of losing the whole discovery.
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    paths.sort(key=_mtime, reverse=True)
     for path in paths:
         data = _read_discovery(path)
         if not data or data.get("host") != "127.0.0.1" or not data.get("port") or not data.get("token"):
@@ -275,10 +287,13 @@ def _read_pending() -> dict | None:
     path = _pending_path()
     data = _read_discovery(path)
     if data is None:
-        # Unreadable garbage: drop it so a later claim can succeed. A fresh
-        # claim is written atomically, so a valid record never looks like this.
+        # Unreadable garbage: drop it so a later claim can succeed — but never
+        # a very young file: that is another process's claim still being
+        # written (the atomic link claim makes this nearly impossible, the
+        # grace period is the guard for the fallback path).
         try:
-            if _read_discovery(path) is None:
+            age = time.time() - path.stat().st_mtime
+            if age > CLAIM_GRACE and _read_discovery(path) is None:
                 path.unlink(missing_ok=True)
         except OSError:
             pass
@@ -321,26 +336,45 @@ def _write_pending(pid: int, project_path: str | None) -> None:
 
 
 def _claim_pending(project_path: str | None) -> bool:
-    """Claim the launch record exclusively — two shims, one window.
+    """Claim the launch record atomically — two shims, one window.
 
     Each MCP client runs its own shim process, so the record must be claimed
-    with exclusive file creation: the winner writes its own (alive) pid first
-    and replaces it with the spawned application's pid; a loser sees a valid
-    claim and waits for the launch instead of spawning. Returns False when
-    another process already holds the record."""
+    exclusively: the winner writes its own (alive) pid first and replaces it
+    with the spawned application's pid; a loser sees a valid claim and waits
+    for the launch instead of spawning. The record is created with a hard
+    link from a fully written temp file, so it never appears half-written
+    (os.link fails with FileExistsError on both Windows and POSIX).
+    Returns False when another process already holds the record."""
     try:
         folder = _data_dir()
         folder.mkdir(parents=True, exist_ok=True)
         payload = {"app": SERVER_NAME, "pid": os.getpid(), "at": time.time()}
         if project_path:
             payload["project_path"] = str(project_path)
-        with open(_pending_path(), "x", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False))
+        tmp = folder / f"launch.pending.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.link(tmp, _pending_path())
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         return True
     except FileExistsError:
         return False
     except OSError:
-        return True      # the record cannot be guarded safely: proceed without it
+        # Hard links may be unavailable on some filesystems: fall back to
+        # exclusive creation (the empty-file window is then guarded by the
+        # mtime grace in _read_pending).
+        try:
+            with open(_pending_path(), "x", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False))
+            return True
+        except FileExistsError:
+            return False
+        except OSError:
+            return True      # the record cannot be guarded safely: proceed without it
 
 
 def _clear_pending() -> None:
@@ -478,8 +512,18 @@ def _ensure_app(project_path: str | None = None):
                       "message": "PzKpfw запускается, но ещё не открыл сервер; повторите вызов",
                       "retry_after": _retry_after(pending)}
     if not claimed:
-        # Two claims failed and no record is readable: a final look before
-        # spawning — the other claimer may have finished a launch meanwhile.
+        # Both claims failed. Either a stale record was just cleared (nobody
+        # is launching: safe to spawn after a final look) or another process
+        # is claiming right now (a young unreadable record on the fallback
+        # path): spawning then risks a second window, so answer APP_STARTING.
+        try:
+            young = time.time() - _pending_path().stat().st_mtime <= CLAIM_GRACE
+        except OSError:
+            young = False
+        if young:
+            return None, {"code": "APP_STARTING",
+                          "message": "PzKpfw запускается, но ещё не открыл сервер; повторите вызов",
+                          "retry_after": _retry_after(_read_pending())}
         info = _wait_for_app(time.time())
         if info is not None:
             _clear_pending()

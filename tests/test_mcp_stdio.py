@@ -47,18 +47,14 @@ def _data_dir():
 folder = _data_dir()
 folder.mkdir(parents=True, exist_ok=True)
 
-counter_path = folder / "launch_counter.json"
-count = 1
-if counter_path.exists():
-    try:
-        count = int(json.loads(counter_path.read_text(encoding="utf-8"))["count"]) + 1
-    except (OSError, ValueError, KeyError, TypeError):
-        count = 1
-counter_path.write_text(json.dumps({"count": count}), encoding="utf-8")
+# One stamp file per launch: the count is the number of files, so two
+# launchers racing cannot lose a count (a shared counter file would).
+(folder / f"launch-{os.getpid()}.stamp").write_text(str(time.time()), encoding="utf-8")
 (folder / "launcher-last.pid").write_text(str(os.getpid()), encoding="utf-8")
 
 stop_file = folder / "stop-launcher"
 delay = float(os.environ.get("PZKPFW_TEST_DELAY", "0") or 0)
+slow_call = float(os.environ.get("PZKPFW_TEST_SLOW_CALL", "0") or 0)
 if delay > 0:
     end = time.time() + delay
     while time.time() < end:
@@ -90,6 +86,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/call":
             self._respond(404, {"ok": False})
             return
+        if slow_call > 0:
+            time.sleep(slow_call)   # the application stays busy; the shim must
+                                    # keep answering ping meanwhile
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
@@ -128,6 +127,10 @@ class _StdioClient:
         self._unmatched: list[dict] = []
         self._bad_lines: list[bytes] = []
         self._next_id = 0
+        # One connection may carry several requests at once (a ping while a
+        # long tools/call is in flight): id assignment, stdin writes and the
+        # unmatched-answer list are shared between those threads.
+        self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
 
@@ -165,29 +168,36 @@ class _StdioClient:
             return message
 
     def _write(self, obj: dict) -> None:
-        self.proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
-        self.proc.stdin.flush()
+        with self._lock:
+            self.proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
 
     def request(self, method: str, params: dict | None = None, timeout: float = 60) -> dict:
-        self._next_id += 1
-        req_id = self._next_id
+        with self._lock:
+            self._next_id += 1
+            req_id = self._next_id
         self._write({"jsonrpc": "2.0", "id": req_id, "method": method,
                      "params": params if params is not None else {}})
         deadline = time.time() + timeout
         while time.time() < deadline:
-            while self._unmatched:
-                message = self._unmatched.pop(0)
-                if message.get("id") == req_id:
-                    return message
+            # A concurrent request may have parked this answer in _unmatched:
+            # take it out. Messages of OTHER requests are never discarded —
+            # they stay queued until their own thread picks them up.
+            with self._lock:
+                for index, message in enumerate(self._unmatched):
+                    if message.get("id") == req_id:
+                        del self._unmatched[index]
+                        return message
             message = self._consume(min(0.5, max(0.05, deadline - time.time())))
             if message is None:
                 if self.proc.poll() is not None:
                     raise AssertionError(f"shim exited with code {self.proc.returncode}")
                 continue
-            if "id" in message and message["id"] == req_id:
-                return message
             if "id" in message:
-                self._unmatched.append(message)
+                with self._lock:
+                    if message["id"] == req_id:
+                        return message
+                    self._unmatched.append(message)
         raise AssertionError(f"no answer to {method!r} within {timeout} s")
 
     def notify(self, method: str, params: dict | None = None) -> None:
@@ -248,12 +258,15 @@ class ShimProcessTests(unittest.TestCase):
     def launch_command(self) -> list:
         return [sys.executable, str(self.launcher_script)]
 
-    def start_shim(self, launch_cmd: list | None = None, delay: float | None = None) -> _StdioClient:
+    def start_shim(self, launch_cmd: list | None = None, delay: float | None = None,
+                   slow_call: float | None = None) -> _StdioClient:
         env = dict(self.env)
         if launch_cmd is not None:
             env["PZKPFW_LAUNCH_CMD"] = json.dumps(launch_cmd)
         if delay is not None:
             env["PZKPFW_TEST_DELAY"] = str(delay)
+        if slow_call is not None:
+            env["PZKPFW_TEST_SLOW_CALL"] = str(slow_call)
         proc = subprocess.Popen([sys.executable, str(self.module_dir / "shim.py")],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=self._stderr_file, env=env, cwd=str(self.tmp.name))
@@ -283,11 +296,9 @@ class ShimProcessTests(unittest.TestCase):
                 pass
 
     def launch_count(self) -> int:
-        try:
-            return int(json.loads((self.app_folder / "launch_counter.json")
-                                  .read_text(encoding="utf-8"))["count"])
-        except (OSError, ValueError, KeyError):
-            return 0
+        # One stamp file per launch (see LAUNCHER_SCRIPT): racing launchers
+        # cannot lose a count the way a shared counter file could.
+        return len(list(self.app_folder.glob("launch-*.stamp")))
 
     def discovery_files(self) -> list:
         return list(self.app_folder.glob("mcp-*.json"))
@@ -484,6 +495,30 @@ class ShimProcessTests(unittest.TestCase):
         client.notify("какое_то_уведомление")
         pong = client.request("ping")
         self.assertNotIn("error", pong)
+        client.assert_protocol_clean()
+
+    def test_ping_is_answered_during_a_long_call(self):
+        # The main thread reads stdin and answers inline; tools/call runs in a
+        # worker. The stand-in app delays every /call, so a ping sent while the
+        # call is in flight must still be answered promptly.
+        client = self.start_shim(launch_cmd=self.launch_command(), slow_call=4)
+        self.initialize(client)
+        box: dict = {}
+
+        def slow_call():
+            box["call"] = client.request("tools/call",
+                                         {"name": "get_project_summary", "arguments": {}},
+                                         timeout=60)
+
+        thread = threading.Thread(target=slow_call)
+        thread.start()
+        time.sleep(1.5)            # the app is launched and the call is in flight
+        pong = client.request("ping", timeout=5)
+        self.assertNotIn("error", pong, "ping must be answered during a long call")
+        thread.join(timeout=60)
+        self.assertIn("call", box, "the long call must complete")
+        self.assertFalse(box["call"]["result"]["isError"], box["call"])
+        self.assertEqual(self.launch_count(), 1)
         client.assert_protocol_clean()
 
 
