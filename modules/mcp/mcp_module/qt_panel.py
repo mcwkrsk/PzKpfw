@@ -2,25 +2,31 @@
 
 Shows the local MCP server state (port, client, call log), lets the human allow
 or instantly block AI control, and copies the client configuration (Claude
-Desktop, Cursor, VS Code, «claude mcp add …») that points at ``shim.py``.
+Desktop, Cursor, VS Code, OpenCode, «claude mcp add …») that points at
+``shim.py``.
 
 The server listens from the moment the module loads so the stdio proxy always
 finds the running application, but every call is refused with MCP_DISABLED_IN_APP
-until the human turns «Разрешить управление» on. Dangerous operations are
-additionally confirmed by the human inside PzKpfw (setting on by default).
+until the human turns «Разрешить управление» on. The choice persists (setting
+``mcp_enabled``), so an application started by the proxy keeps working without
+another click. Dangerous operations are additionally confirmed by the human
+inside PzKpfw (setting on by default).
 """
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
-# modules/mcp/shim.py — the stdio proxy the AI client launches.
-SHIM_PATH = Path(__file__).resolve().parents[1] / "shim.py"
+from .config import SHIM_PATH, cli_command, client_config, console_python
+
+try:
+    from is2_re.i18n import tr
+except ImportError:  # the module only runs inside the application, but stay safe
+    def tr(message):
+        return message
 
 
 def _muted(text, wrap=True):
@@ -54,8 +60,9 @@ class McpPanel:
         layout.addWidget(QLabel("Управление через MCP"))
         layout.setProperty("heading", True)
         layout.addWidget(_muted(
-            "AI-клиент (Claude, Cursor, VS Code) может читать проект и вносить правки по протоколу MCP. "
-            "Правки — одна отмена (Ctrl+Z) на вызов; опасные операции подтверждает человек в окне PzKpfw."))
+            tr("AI-клиент (Claude, Cursor, VS Code, OpenCode) может читать проект и вносить "
+               "правки по протоколу MCP. Правки — одна отмена (Ctrl+Z) на вызов; опасные "
+               "операции подтверждает человек в окне PzKpfw.")))
         layout.addSpacing(6)
 
         self.enable_box = QCheckBox("Разрешить управление")
@@ -94,9 +101,18 @@ class McpPanel:
 
         layout.addWidget(QLabel("<b>Конфигурация клиента</b>"))
         layout.addWidget(_muted(f"Прокси: {SHIM_PATH}"))
+        self.config_warning = _muted("")
+        self.config_warning.setVisible(False)
+        warning = console_python()[1]
+        if warning:
+            self.config_warning.setText(warning)
+            self.config_warning.setVisible(True)
         buttons = QHBoxLayout()
-        for label, key in (("Claude Desktop", "claude_desktop"), ("Cursor", "cursor"), ("VS Code", "vscode")):
-            button = QPushButton(label)
+        # OpenCode first, Claude last and simply «Claude»: the long
+        # «Claude Desktop» label does not fit the button width.
+        for label, key in (("OpenCode", "opencode"), ("Cursor", "cursor"),
+                           ("VS Code", "vscode"), ("Claude", "claude_desktop")):
+            button = QPushButton(tr(label))
             button.setToolTip("Скопировать JSON-конфигурацию в буфер обмена")
             button.clicked.connect(lambda _c=False, k=key: self._copy_config(k))
             buttons.addWidget(button)
@@ -125,23 +141,16 @@ class McpPanel:
 
     def _copy(self, text, what):
         QApplication.clipboard().setText(text)
-        self.api.notify(f"MCP: {what} скопировано в буфер обмена")
-
-    def _config_entry(self):
-        return {"command": sys.executable or "python", "args": [str(SHIM_PATH)]}
+        self.api.notify(tr("MCP: {what} скопировано в буфер обмена").format(what=tr(what)))
 
     def _copy_config(self, key):
-        entry = self._config_entry()
-        servers_key = "servers" if key == "vscode" else "mcpServers"
-        config = {servers_key: {"pzkpfw": entry}}
+        config, _warning = client_config(key)
         self._copy(json.dumps(config, ensure_ascii=False, indent=2),
                    {"claude_desktop": "конфигурация Claude Desktop", "cursor": "конфигурация Cursor",
-                    "vscode": "конфигурация VS Code"}[key])
+                    "vscode": "конфигурация VS Code", "opencode": "конфигурация OpenCode"}[key])
 
     def _copy_cli(self):
-        entry = self._config_entry()
-        command = "claude mcp add pzkpfw -- " + " ".join([entry["command"], *entry["args"]])
-        self._copy(command, "команда claude mcp add")
+        self._copy(cli_command(), "команда claude mcp add")
 
     # ---- status ----------------------------------------------------------------------------------------
     def refresh(self):
