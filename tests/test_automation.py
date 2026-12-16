@@ -512,5 +512,244 @@ class IpcServerTests(unittest.TestCase):
         self.assertEqual(status, 404)
 
 
+# ---------------------------------------------------------------------------------------------
+# Parity: every menu item, page and button must map to an MCP tool or be EXCLUDED with a reason.
+# ---------------------------------------------------------------------------------------------
+
+# UI label (normalised) -> MCP tool name, or a list of tools that together cover the item.
+_BUTTON_TOOLS = {
+    # dock page switchers
+    "Формирование СПД": "show_page",
+    "Декомпозиция": "show_page",
+    "Параметры": "show_page",
+    "Спецификации": "show_page",
+    "Матричная диаграмма": "show_page",
+    "Объекты": "show_page",
+    # global toolbar
+    "↶ Отменить": "undo",
+    "↷ Повторить": "redo",
+    "☼": "set_theme",
+    "☾": "set_theme",
+    "Вписать": "fit",
+    # SPD page
+    "Дерево действий": "toggle_tree",
+    "+ Корневое": "add_action",
+    "+ Дочернее": "add_action",
+    "Вставить до": "insert_action",
+    "Вставить после": "insert_action",
+    "Условия ветвей…": "set_alternative_labels",
+    "↑": "move_action",
+    "↓": "move_action",
+    "Удалить": ["delete_action", "delete_parameter", "delete_object"],
+    "Изменить конструкцию ▾": "convert_action",
+    "Перенумеровать z…": "renumber_codes",
+    "Сохранить свойства действия": "set_action_properties",
+    "+ Функция (*)": "link_parameter",
+    "+ Аргумент (+)": "link_parameter",
+    "+ Аргумент (?)": "link_parameter",
+    "Убрать выбранную связь": "unlink_parameter",
+    # params page
+    "+ Параметр": "add_parameter",
+    "+ Новый параметр…": "add_parameter",
+    "Изменить…": "update_parameter",
+    # objects page
+    "+ Объект": "add_object",
+    "Переименовать…": "rename_object",
+    # specs page
+    "Сохранить HTML…": "export_specifications_html",
+    "Форма A": "get_specifications",
+    "Форма B": "get_specifications",
+    "Форма D": "get_specifications",
+    "Форма D1": "get_specifications",
+    "Форма D2": "get_specifications",
+    # decomposition page
+    "Сохранить лист SVG…": "export_decomposition_svg",
+    "Все листы SVG…": "export_decomposition_all",
+    # matrix page
+    "CSV…": "export_matrix_csv",
+}
+
+# Menu group -> {label -> tool}. The «Последние файлы» group is handled separately.
+_MENU_TOOLS = {
+    "Проект": {
+        "Новый проект с главным действием…": "new_project",
+        "Открыть…": "open_project",
+        "Сохранить": "save",
+        "Сохранить как…": "save_as",
+        "Резервные копии…": ["list_backups", "create_backup", "restore_backup"],
+        "Восстановить несохранённую работу…": "restore_recovery",
+        "Автосохранение в файл проекта": "set_autosave_to_file",
+    },
+    "Проверка": {
+        "Проверить проект": "validate_project",
+        "Проверить модель": "check_model",
+    },
+    "Экспорт": {
+        "Комплект проекта (схемы, формы, проверка)…": "export_project_kit",
+        "Отчёт в DOCX…": "export_docx",
+        "Схема СПД в SVG…": "export_spd_svg",
+        "Лист декомпозиции в SVG…": "export_decomposition_svg",
+        "Все листы декомпозиции…": "export_decomposition_all",
+        "Спецификации в HTML…": "export_specifications_html",
+        "Матрица в CSV…": "export_matrix_csv",
+        "Отчёт в HTML…": "export_report_html",
+    },
+    "Модули": {
+        "Управление модулями…": "list_modules",
+    },
+    "Вид": {
+        "Светлая тема": "set_theme",
+        "Тёмная тема": "set_theme",
+        "Подсказки при наведении": "set_tooltips",
+    },
+}
+
+# UI label -> reason it has no MCP tool (chrome, assistant, display-only, or human-only).
+_EXCLUDED = {
+    "+": "масштаб таблицы матрицы — только отображение, доменной команды нет",
+    "−": "масштаб таблицы матрицы — только отображение, доменной команды нет",
+    "☰  Меню": "кнопка бокового меню приложения (UI-орган)",
+    "✕": "закрыть/скрыть окно, меню или панель (UI-орган)",
+    "‹ Назад": "экскурсия помощника Лелик (UI)",
+    "Далее ›": "экскурсия помощника Лелик (UI)",
+    "Готово": "экскурсия помощника Лелик (UI)",
+    "Колесо мыши — масштаб схемы": "настройка ввода (колесо мыши), не доменная команда",
+    "Классический интерфейс (Дополнительно, XML, граф)…":
+        "запускает отдельный классический (Tk) процесс; не доменная команда текущего приложения",
+    "Показать экскурсию": "экскурсия помощника Лелик (UI)",
+    "Сменить облик": "смена облика помощника Лелик (UI)",
+    "О программе": "справка об авторских правах; версия доступна через app_status",
+}
+
+
+def _norm(label: str) -> str:
+    """Strip the check-mark prefix and surrounding whitespace from a UI label."""
+    text = str(label).strip()
+    while text.startswith("✓"):
+        text = text[1:].strip()
+    return text
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
+class ParityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.tmp.name, "APPDATA": self.tmp.name,
+                                                "XDG_DATA_HOME": self.tmp.name, "LOCALAPPDATA": self.tmp.name,
+                                                "PZKPFW_SECRETS": "file"})
+        self.env.start()
+        from PySide6.QtWidgets import QMessageBox
+        self.patches = [mock.patch.object(QMessageBox, name,
+                                          side_effect=AssertionError(f"unexpected dialog: {name}"))
+                        for name in ("question", "warning", "critical", "information")]
+        for patcher in self.patches:
+            patcher.start()
+        from is2_re.qtui.main_window import MainWindow
+        self.window = MainWindow()
+        self.window.resize(1400, 860)
+        self.window.show()
+        self.pump(60)
+        self.window.open_project(str(SAMPLE))
+        self.pump(20)
+        from is2_re.automation import Controller
+        self.controller = Controller(self.window)
+        self.tool_names = set(self.controller.tools)
+
+    def tearDown(self):
+        self.window.session._saved = None
+        self.window.session.doc = None
+        self.window.close()
+        self.window.deleteLater()
+        self.pump()
+        for patcher in self.patches:
+            patcher.stop()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def pump(self, n=8):
+        for _ in range(n):
+            self.app.processEvents()
+            time.sleep(0.005)
+
+    def _tool_exists(self, tool, uncovered, label):
+        if tool not in self.tool_names:
+            uncovered.append(f"{label} -> неизвестный инструмент {tool!r}")
+
+    def _check_button(self, label, uncovered):
+        """One button label: it must be excluded or map to existing tools."""
+        label = _norm(label)
+        if not label or label in _EXCLUDED:
+            return
+        mapped = _BUTTON_TOOLS.get(label)
+        if mapped is None:
+            uncovered.append(label)
+            return
+        for tool in (mapped if isinstance(mapped, list) else [mapped]):
+            self._tool_exists(tool, uncovered, label)
+
+    def test_menu_pages_and_buttons_all_covered(self):
+        from is2_re.qtui.main_window import PAGES
+        uncovered = []
+
+        # 1. menu entries (group-aware; «Последние файлы» is dynamic)
+        for group, items in self.window.menu_entries():
+            group = _norm(group)
+            for label, _fn in items:
+                label = _norm(label)
+                if not label:
+                    continue
+                if group == "Последние файлы":
+                    if label == "Нет последних файлов":
+                        if "list_recent_files" not in self.tool_names:
+                            uncovered.append("Нет последних файлов -> list_recent_files")
+                    elif "open_project" not in self.tool_names:
+                        uncovered.append("Последние файлы -> open_project")
+                    continue
+                if group in _MENU_TOOLS and label in _MENU_TOOLS[group]:
+                    mapped = _MENU_TOOLS[group][label]
+                    for tool in (mapped if isinstance(mapped, list) else [mapped]):
+                        self._tool_exists(tool, uncovered, f"меню[{group}]: {label}")
+                elif label in _EXCLUDED:
+                    continue
+                else:
+                    uncovered.append(f"меню[{group}]: {label}")
+
+        # 2. module menu commands (dynamic; empty in the test environment)
+        for label, _fn in self.window.dock.menu_commands():
+            label = _norm(label)
+            if not label:
+                continue
+            if label == self.window.REPORT_COMMAND:
+                if "export_docx" not in self.tool_names:
+                    uncovered.append(f"{label} -> export_docx")
+            elif label not in _EXCLUDED:
+                uncovered.append(f"команда модуля: {label}")
+
+        # 3. pages: every page key is reachable through show_page
+        page_keys = {key for key, _title in PAGES}
+        show_page = self.controller.tools.get("show_page")
+        self.assertIsNotNone(show_page, "нет инструмента show_page")
+        enum = set(show_page.schema.get("properties", {}).get("page", {}).get("enum", []))
+        for key in page_keys:
+            if key not in enum:
+                uncovered.append(f"страница {key!r} не в enum show_page {sorted(enum)}")
+
+        # 4. every button text on every page
+        from PySide6.QtWidgets import QPushButton, QToolButton
+        for key in list(self.window.pages):
+            self.window.show_page(key)
+            self.pump(4)
+        for button in self.window.findChildren(QPushButton) + self.window.findChildren(QToolButton):
+            self._check_button(button.text(), uncovered)
+
+        self.assertEqual(uncovered, [],
+                         "эти пункты UI не покрыты инструментами MCP и не добавлены в EXCLUDED:\n  "
+                         + "\n  ".join(uncovered))
+
+
 if __name__ == "__main__":
     unittest.main()
