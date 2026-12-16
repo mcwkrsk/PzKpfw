@@ -31,6 +31,18 @@ MAX_BODY = 1 << 20  # 1 MiB is enough for every command (screenshots come back, 
 DISPATCH_MARGIN = 10.0
 
 
+def _effective_timeout(tool) -> float:
+    """Base seconds the dispatcher gives a tool. A destructive tool may wait for
+    the human confirmation dialog (up to CONFIRM_TIMEOUT), so it never gets less.
+    /tools reports this value, so the stdio proxy budgets its client call beyond
+    the app window instead of repeating a call the application still runs."""
+    if tool is None:
+        return DEFAULT_TIMEOUT
+    if tool.destructive:
+        return max(tool.timeout, CONFIRM_TIMEOUT)
+    return tool.timeout
+
+
 class _Dispatcher(QObject):
     """Lives in the GUI thread; every queued call runs controller.execute there."""
     call = Signal(object)
@@ -113,7 +125,7 @@ class _Handler(BaseHTTPRequestHandler):
             controller = self.server.controller
             self._send(200, {"ok": True, "tools": [
                 {"name": tool.name, "description": tool.description, "schema": tool.schema,
-                 "hints": tool.hints(), "timeout": tool.timeout}
+                 "hints": tool.hints(), "timeout": _effective_timeout(tool)}
                 for tool in controller.tools.values()]})
         else:
             self._send(404, {"ok": False, "error": {"code": "NOT_FOUND", "message": f"no route {self.path}"}})
@@ -160,12 +172,9 @@ class _Server(ThreadingHTTPServer):
                     "text": "MCP_DISABLED_IN_APP: control is disabled in the application"}
         controller.client_last_seen = time.time()
         tool = controller.tools.get(name)
-        base = tool.timeout if tool is not None else DEFAULT_TIMEOUT
         # A destructive tool may wait for the human confirmation dialog (up to
         # CONFIRM_TIMEOUT); the worker must not time out before that dialog does.
-        if tool is not None and tool.destructive:
-            base = max(base, CONFIRM_TIMEOUT)
-        timeout = base + DISPATCH_MARGIN
+        timeout = _effective_timeout(tool) + DISPATCH_MARGIN
         future: Future = Future()
         with self._lock:
             self._dispatcher.call.emit({"name": name, "params": params, "future": future})
@@ -219,8 +228,10 @@ class McpServer:
         self.port = self.server.server_address[1]
         thread = threading.Thread(target=self.server.serve_forever, name="pzkpfw-mcp", daemon=True)
         thread.start()
-        self._cleanup_stale_discovery()
+        # Our own discovery file first: a proxy looking for us must not conclude
+        # the instance is dead while the cleanup below runs.
         self._write_discovery()
+        self._cleanup_stale_discovery()
         return {"port": self.port, "token": self.token}
 
     def stop(self) -> None:

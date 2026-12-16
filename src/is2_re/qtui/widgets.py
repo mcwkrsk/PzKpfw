@@ -14,7 +14,11 @@ def _click_guard(widget, slot):
     """A clicked handler that calls ``slot`` and reports unexpected exceptions in a
     dialog: without it an error inside a button slot vanishes into the Qt event
     loop (invisible in a packaged app). The old per-page _change/change wrappers
-    did this; since 1.5.0 every button gets it centrally."""
+    did this; since 1.5.0 every button gets it centrally.
+
+    ``checked`` keeps PySide's signature adaptation working (it passes the bool
+    of a checkable button only to callables that accept one parameter); slots
+    with no parameters are called without it."""
     try:
         wanted = sum(1 for p in inspect.signature(slot).parameters.values()
                      if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
@@ -22,9 +26,12 @@ def _click_guard(widget, slot):
     except (TypeError, ValueError):
         wanted = 1
 
-    def run(*args):
+    def run(checked=False):
         try:
-            slot(*args[:wanted])
+            if wanted:
+                slot(checked)
+            else:
+                slot()
         except Exception as exc:  # noqa: BLE001 - the user must see the error
             QMessageBox.warning(widget.window(), tr("Ошибка"), str(exc))
     return run

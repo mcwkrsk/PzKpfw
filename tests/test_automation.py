@@ -421,9 +421,15 @@ class AutomationTests(unittest.TestCase):
             calls = []
             good = button("Норм", lambda: calls.append(1))
             good.click()
+            # clicked(bool) on a checkable button: a slot with one parameter
+            # receives the checked flag.
+            seen = []
+            one_arg = button("Один аргумент", lambda checked: seen.append(checked), checkable=True)
+            one_arg.click()
         self.assertEqual(len(recorded), 1)
         self.assertIn("тест ошибки", recorded[0][1])
         self.assertEqual(calls, [1])
+        self.assertEqual(seen, [True])
 
     def test_modal_dialog_blocks_other_tools(self):
         from PySide6.QtCore import Qt
@@ -442,6 +448,30 @@ class AutomationTests(unittest.TestCase):
             self.assertTrue(allowed["ok"], allowed)
             titles = [d["title"] for d in allowed["data"]["dialogs"]]
             self.assertIn("MCP-тестовый диалог", titles)
+        finally:
+            dialog.close()
+            self.pump()
+
+    def test_answer_dialog_refuses_destructive_buttons(self):
+        # S2: answer_dialog must refuse destructive buttons like click_button does.
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout
+        self.open_project()
+        dialog = QDialog(self.window)
+        dialog.setWindowTitle("MCP-тестовый диалог")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QPushButton("Отмена"))
+        layout.addWidget(QPushButton("Удалить"))
+        dialog.setWindowModality(Qt.ApplicationModal)
+        dialog.show()
+        self.pump()
+        try:
+            refused = self.call("answer_dialog", {"button": "Удалить"})
+            self.assertFalse(refused["ok"])
+            self.assertEqual(refused["error"]["code"], "PRECONDITION_FAILED")
+            pressed = self.call("answer_dialog", {"button": "Отмена"})
+            self.assertTrue(pressed["ok"], pressed)
+            self.assertEqual(pressed["data"]["clicked"], "Отмена")
         finally:
             dialog.close()
             self.pump()
@@ -591,6 +621,35 @@ class IpcServerTests(unittest.TestCase):
         self.assertEqual(self.raw_call(origin="http://127.0.0.1.evil.example"), 403)
         self.assertEqual(self.raw_call(origin="http://127.0.0.1"), 200)
         self.assertEqual(self.raw_call(origin="http://localhost"), 200)
+
+    def test_tools_report_the_confirmation_timeout(self):
+        # N1: /tools must report the effective (confirmation-aware) timeout, so the
+        # stdio proxy does not give up before the human dialog does.
+        status, answer = self.call_async("/tools")
+        self.assertEqual(status, 200)
+        by_name = {t["name"]: t for t in answer["tools"]}
+        self.assertGreaterEqual(by_name["delete_action"]["timeout"], 120.0)
+        self.assertGreaterEqual(by_name["run_werden_tool"]["timeout"], 120.0)
+        self.assertEqual(by_name["get_project_summary"]["timeout"], 30.0)
+
+    def test_stale_discovery_cleanup(self):
+        # M7: files of dead instances are removed, a live instance's file stays.
+        from is2_re.automation.ipc import data_dir
+        folder = data_dir()
+        live = folder / "mcp-999991.json"
+        dead = folder / "mcp-999992.json"
+        live.write_text(json.dumps({"app": "PzKpfw", "version": "1.5.0", "pid": 999991,
+                                    "host": "127.0.0.1", "port": self.port, "token": "x"}))
+        dead.write_text(json.dumps({"app": "PzKpfw", "version": "1.5.0", "pid": 999992,
+                                    "host": "127.0.0.1", "port": 2, "token": "x"}))
+        try:
+            self.server._cleanup_stale_discovery()
+            self.assertTrue(live.exists(), "a live instance's file must stay")
+            self.assertFalse(dead.exists(), "a dead instance's file must go")
+            self.assertTrue(self.server.discovery_path.exists())
+        finally:
+            live.unlink(missing_ok=True)
+            dead.unlink(missing_ok=True)
 
     def test_call_reaches_the_controller(self):
         self.window.open_project(str(SAMPLE))

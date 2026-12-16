@@ -271,6 +271,39 @@ class ShimProxyTests(unittest.TestCase):
         self.assertEqual(conn["port"], self.server.port)
         self.assertEqual(conn["token"], self.server.token)
 
+    def test_busy_app_is_not_repeated(self):
+        # N1: a tool that outlives the proxy budget must answer TIMEOUT once —
+        # the call may still complete in the app, so repeating it is forbidden.
+        import socketserver
+        calls = []
+
+        def slow(params):
+            calls.append(1)
+            time.sleep(1.5)
+            return {"slept": True}
+
+        fit = self.server.controller.tools["fit"]
+        self.server.controller.tools["mcp_test_slow"] = type(fit)(
+            "mcp_test_slow", slow, "test", {"type": "object", "properties": {}},
+            False, False, False, 0.0)
+        try:
+            conn = self.shim._discover()
+            started = time.time()
+            # The handler's late answer would arrive on a socket the proxy closed.
+            with mock.patch.object(socketserver.BaseServer, "handle_error",
+                                   lambda *args: None):
+                answer = self.run_pumped(self.shim._call, conn, "mcp_test_slow", {}, 0.5)
+            self.assertFalse(answer["ok"])
+            self.assertEqual(answer["error"]["code"], "TIMEOUT")
+            # Let the application finish the call it was still running, then make
+            # sure nothing was repeated.
+            deadline = started + 3.5
+            while time.time() < deadline:
+                self.pump(2)
+            self.assertEqual(len(calls), 1, "a busy application must not get a repeated call")
+        finally:
+            self.server.controller.tools.pop("mcp_test_slow", None)
+
     @unittest.skipUnless(HAVE_MCP, "the «mcp» SDK is not installed")
     def test_register_tools_uses_the_application_schema(self):
         import asyncio

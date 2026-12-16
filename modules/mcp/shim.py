@@ -37,6 +37,8 @@ for _entry in (str(MODULE_DIR / "deps"), str(MODULE_DIR)):
 DISCOVERY_PREFIX = "mcp-"
 LAUNCH_TIMEOUT = 60.0          # seconds to wait for a freshly started application
 PING_TIMEOUT = 4.0
+CONNECTION_FAILED = 0          # could not connect at all: the application is dead
+CALL_TIMEOUT = -1              # connected, but the answer did not arrive in time
 
 
 def _log(message: str) -> None:
@@ -78,8 +80,14 @@ def _http_json(url: str, *, token: str = "", body: dict | None = None, timeout: 
             return exc.code, json.loads(raw)
         except ValueError:
             return exc.code, None
+    except TimeoutError:       # socket.timeout is TimeoutError (py>=3.10): the app is busy
+        return CALL_TIMEOUT, None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            return CALL_TIMEOUT, None
+        return CONNECTION_FAILED, None
     except (OSError, urllib.error.URLError):
-        return 0, None
+        return CONNECTION_FAILED, None
 
 
 def _read_discovery(path: Path) -> dict | None:
@@ -169,16 +177,32 @@ def _base(conn: dict) -> str:
     return f"http://{conn['host']}:{conn['port']}"
 
 
+def _timeout_answer(name: str, timeout: float) -> dict:
+    """A busy application did not answer in time. The call may still complete,
+    so the AI client must not blindly repeat it."""
+    return {"ok": False, "state": {},
+            "error": {"code": "TIMEOUT",
+                      "message": f"{name} did not finish within {timeout:.0f} s; the operation may "
+                                 f"still complete in the application — check its state before repeating"},
+            "text": f"TIMEOUT: {name} may still complete"}
+
+
 def _call(conn: dict, name: str, params: dict, timeout: float) -> dict:
     """Forward one tool call; never raises — the AI client gets a structured answer.
-    ``conn`` is the discovery info, updated in place. The application may have
-    restarted on a new port (or died): when it does not answer or rejects the
-    stale token with 403, re-discover it and retry once."""
+    ``conn`` is the discovery info, updated in place.
+
+    Retry policy: a socket timeout means the application is alive but busy (e.g.
+    waiting for the human confirmation dialog) — the call may still complete, so
+    repeating it would run the tool twice; answer TIMEOUT instead. Only a refused
+    connection (the application died) or a 403 (stale token) triggers re-discovery
+    and a single retry."""
     status, answer = _http_json(_base(conn) + "/call", token=conn["token"],
                                 body={"name": name, "params": params}, timeout=timeout)
     if status == 200 and isinstance(answer, dict):
         return answer
-    if status == 0 or status == 403:
+    if status == CALL_TIMEOUT:
+        return _timeout_answer(name, timeout)
+    if status == CONNECTION_FAILED or status == 403:
         fresh = _ensure_app()
         if fresh is not None:
             if (fresh["port"], fresh["token"]) != (conn["port"], conn["token"]):
@@ -188,6 +212,8 @@ def _call(conn: dict, name: str, params: dict, timeout: float) -> dict:
                                         body={"name": name, "params": params}, timeout=timeout)
             if status == 200 and isinstance(answer, dict):
                 return answer
+            if status == CALL_TIMEOUT:
+                return _timeout_answer(name, timeout)
     if isinstance(answer, dict) and answer.get("ok") is False:
         return answer
     return {"ok": False, "state": {},
