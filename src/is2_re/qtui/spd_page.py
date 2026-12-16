@@ -593,8 +593,10 @@ class SpdPage(QWidget):
     # ---- commands ----------------------------------------------------------------------------------
     def _apply(self, label_text, edit, select_result=False):
         """session.change without any dialog: exceptions propagate to the caller.
-        Buttons use ``_change`` (which reports the error), MCP uses these commands."""
-        result = self.window.session.change(label_text, edit)
+        Buttons use ``_change`` (which reports the error), MCP uses these commands.
+        While an MCP tool runs the label gets its «MCP: » prefix (one Ctrl+Z step)."""
+        prefix = getattr(self.window, "_mcp_label", "")
+        result = self.window.session.change(prefix + label_text, edit)
         if select_result and isinstance(result, str):
             self.select(result)
         self.status.emit(label_text)

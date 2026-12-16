@@ -664,7 +664,7 @@ class MainWindow(QMainWindow):
         self.dock.shutdown()
 
     def closeEvent(self, event):
-        if not self._confirm_discard():
+        if not getattr(self, "_mcp_closing", False) and not self._confirm_discard():
             event.ignore()
             return
         self.close_window()

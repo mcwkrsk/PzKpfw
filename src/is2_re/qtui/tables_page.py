@@ -114,8 +114,10 @@ class _Page(QWidget):
             return None
 
     def apply_change(self, text, edit):
-        """session.change without any dialog: exceptions propagate to the caller."""
-        result = self.window.session.change(text, edit)
+        """session.change without any dialog: exceptions propagate to the caller.
+        While an MCP tool runs the label gets its «MCP: » prefix (one Ctrl+Z step)."""
+        prefix = getattr(self.window, "_mcp_label", "")
+        result = self.window.session.change(prefix + text, edit)
         self.window.show_status(text)
         return result
 
