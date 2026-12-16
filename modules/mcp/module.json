@@ -1,0 +1,15 @@
+{
+  "id": "mcp",
+  "name": "MCP-управление",
+  "version": "1.5.0",
+  "min_app_version": "1.5.0",
+  "entry": "mcp_module:register",
+  "description": "Панель MCP: разрешает AI-клиенту (Claude, Cursor, VS Code) управлять PzKpfw через Model Context Protocol. Панель включает и выключает управление, показывает порт, статус подключения и журнал вызовов, копирует конфигурацию клиента. Всё выключено, пока человек не нажмёт «Разрешить управление»; опасные операции подтверждает человек.",
+  "author": "PzKpfw contributors",
+  "requirements": [
+    "mcp>=1.2,<2"
+  ],
+  "toolkits": [
+    "qt"
+  ]
+}

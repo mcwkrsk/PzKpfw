@@ -262,6 +262,16 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel(tr("Готово · откройте .is2 или создайте проект"))
         self.statusBar().addWidget(self.status_label, 1)
         self.statusBar().addPermanentWidget(QLabel("Ctrl+S — " + tr("сохранить") + " · Ctrl+Z — " + tr("отменить")))
+        # MCP state indicator (1.5.0): visible while the «MCP» module keeps its server alive.
+        self.mcp_indicator = QLabel("")
+        self.mcp_indicator.setProperty("muted", True)
+        self.mcp_indicator.setToolTip(tr("Управление PzKpfw через MCP. «Отключить» — в панели «MCP-управление»."))
+        self.mcp_indicator.setVisible(False)
+        self.statusBar().addPermanentWidget(self.mcp_indicator)
+        self._mcp_timer = QTimer(self)
+        self._mcp_timer.setInterval(2000)
+        self._mcp_timer.timeout.connect(self._refresh_mcp_indicator)
+        self._mcp_timer.start()
         self.feedback = Feedback(self)
         self.assistant = Assistant(self)
 
@@ -333,6 +343,23 @@ class MainWindow(QMainWindow):
 
     def show_status(self, text):
         self.status_label.setText(text)
+
+    def _refresh_mcp_indicator(self):
+        """The status-bar MCP indicator: what an AI client may do right now (1.5.0)."""
+        server = getattr(self, "_mcp_server", None)
+        if server is None or not server.running:
+            self.mcp_indicator.setVisible(False)
+            return
+        if server.enabled:
+            if server.client_connected:
+                text = tr("MCP: AI-клиент управляет")
+            else:
+                text = tr("MCP: управление разрешено, клиент не подключён")
+        else:
+            text = tr("MCP: управление выключено")
+        if self.mcp_indicator.text() != text:
+            self.mcp_indicator.setText(text)
+        self.mcp_indicator.setVisible(True)
 
     def toggle_menu(self):
         self.side_menu.toggle()

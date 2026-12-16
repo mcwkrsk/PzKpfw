@@ -123,6 +123,12 @@ class ModuleDock(QFrame):
 
     def shutdown(self):
         self._changed_timer.stop()
+        server = getattr(self.window, "_mcp_server", None)
+        if server is not None:
+            try:
+                server.stop()
+            except Exception:  # noqa: BLE001 - shutdown must not raise
+                pass
 
     # ---- panels ----------------------------------------------------------------------------------
     def module_add_panel(self, module, title, build, button_label, tooltip):
@@ -284,6 +290,16 @@ class ModuleDock(QFrame):
 
     def module_palette(self):
         return dict(palette(self.window.theme))
+
+    def module_automation(self):
+        """The app automation server (Controller + McpServer), created once per window.
+        Backs ModuleAPI.automation() for the «MCP» module; commands run in this GUI thread."""
+        server = getattr(self.window, "_mcp_server", None)
+        if server is None:
+            from is2_re.automation.ipc import McpServer
+            server = McpServer(self.window)
+            self.window._mcp_server = server
+        return server
 
     def manage_modules(self):
         ModulesDialog(self.window).exec()

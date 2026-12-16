@@ -474,6 +474,15 @@ class ModuleAPI:
         """Colours of the current theme (keys: bg, surface, ink, muted, primary, …)."""
         return self._host.module_palette()
 
+    # ---- added in 1.5.0 --------------------------------------------------------------------------
+    def automation(self):
+        """The application automation layer: its ``Controller`` and ``McpServer``.
+
+        Used by the «MCP» module panel. The controller runs commands in the GUI
+        thread and never shows a dialog of its own; the server is the local
+        HTTP/JSON bridge the stdio MCP proxy talks to. Created on first use."""
+        return self._host.module_automation()
+
     # Secrets (API keys): stored per module, in the Windows Credential Manager.
     def _secret_name(self, name: str) -> str:
         return f"{self.module_id}/{name}"
