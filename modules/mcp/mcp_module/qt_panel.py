@@ -108,8 +108,10 @@ class McpPanel:
             self.config_warning.setText(warning)
             self.config_warning.setVisible(True)
         buttons = QHBoxLayout()
-        for label, key in (("Claude Desktop", "claude_desktop"), ("Cursor", "cursor"),
-                           ("VS Code", "vscode"), ("OpenCode", "opencode")):
+        # OpenCode first, Claude last and simply «Claude»: the long
+        # «Claude Desktop» label does not fit the button width.
+        for label, key in (("OpenCode", "opencode"), ("Cursor", "cursor"),
+                           ("VS Code", "vscode"), ("Claude", "claude_desktop")):
             button = QPushButton(tr(label))
             button.setToolTip("Скопировать JSON-конфигурацию в буфер обмена")
             button.clicked.connect(lambda _c=False, k=key: self._copy_config(k))
