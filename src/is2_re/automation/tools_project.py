@@ -138,7 +138,7 @@ def register(c):
         label_text = c.session().undo()
         if label_text is None:
             raise AutomationError("PRECONDITION_FAILED", "nothing to undo")
-        c.window.show_status("Отменено: " + label_text)
+        c.window.show_status(tr("Отменено") + ": " + label_text)
         return {"undone": label_text}
 
     @c.tool("redo", "Redo the last undone edit (повторить, Ctrl+Y).", idempotent=False,

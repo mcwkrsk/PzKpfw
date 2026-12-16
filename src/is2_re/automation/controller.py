@@ -328,7 +328,10 @@ class Controller:
         """Human confirmation of overwriting an existing file (dangerous setting on)."""
         if not path.exists():
             return
-        if not self.confirm(f"Экспорт / Экспорт", tr("Файл {path} уже существует. Перезаписать его?").format(path=path)):
+        text = tr("Файл {path} уже существует. Перезаписать его?").format(path=path)
+        if what:
+            text = f"{what}\n\n{text}"
+        if not self.confirm(tr("Экспорт"), text):
             raise AutomationError("USER_DECLINED_OR_TIMEOUT", f"overwriting {path} was declined or timed out")
 
     def _describe_dialog(self, widget) -> dict:
