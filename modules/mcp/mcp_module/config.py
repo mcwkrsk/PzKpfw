@@ -7,6 +7,7 @@ python to launch the stdio shim, so pythonw.exe becomes python.exe next to it
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -66,7 +67,18 @@ def client_config(key: str, *, executable: str | None = None,
 
 def cli_command(executable: str | None = None,
                 shim_path: str | Path | None = None) -> str:
-    """The «claude mcp add …» line for a terminal."""
+    """The «claude mcp add …» line for a terminal.
+
+    The command parts are quoted for the platform shell: Windows user folders
+    routinely contain spaces (and Cyrillic), and an unquoted path breaks the
+    command."""
     shim = Path(shim_path) if shim_path else SHIM_PATH
     command, _warning = console_python(executable)
-    return "claude mcp add pzkpfw -- " + " ".join([command, *SHIM_ARGS, str(shim)])
+    parts = [command, *SHIM_ARGS, str(shim)]
+    if os.name == "nt":
+        import subprocess
+        quoted = subprocess.list2cmdline(parts)
+    else:
+        import shlex
+        quoted = shlex.join(parts)
+    return "claude mcp add pzkpfw -- " + quoted

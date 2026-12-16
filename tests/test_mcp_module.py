@@ -454,6 +454,16 @@ class ClientConfigTests(unittest.TestCase):
         self.assertIn("-X utf8", cli)
         self.assertIn(str(shim), cli)
 
+    def test_cli_quotes_paths_with_spaces(self):
+        # A Windows user folder routinely contains spaces (and Cyrillic): the
+        # «claude mcp add» line must quote each part, not join it raw.
+        from mcp_module.config import cli_command
+        shim = self.root / "модули с пробелами" / "shim.py"
+        cli = cli_command(executable=r"C:\Users\Иван Петров\python.exe", shim_path=shim)
+        self.assertTrue(cli.startswith("claude mcp add pzkpfw -- "))
+        self.assertIn('"C:\\Users\\Иван Петров\\python.exe"', cli)
+        self.assertIn(f'"{shim}"', cli)
+
 
 class GetMcpConfigToolTests(unittest.TestCase):
     """get_mcp_config returns the same configuration as the panel."""

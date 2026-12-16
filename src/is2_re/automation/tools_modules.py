@@ -38,16 +38,26 @@ def mcp_client_config() -> dict:
     """The same configuration the MCP panel copies: Claude Desktop, Cursor,
     VS Code, OpenCode plus the «claude mcp add» command."""
     import json
+    import os
     proxy = _mcp_shim_path()
     command = _console_python()
     args = ["-X", "utf8", str(proxy)]
     entry = {"command": command, "args": args}
+    parts = [command, *args]
+    # Quoted for the platform shell: paths with spaces (Windows user folders)
+    # or Cyrillic would otherwise break the «claude mcp add» command.
+    if os.name == "nt":
+        import subprocess
+        quoted = subprocess.list2cmdline(parts)
+    else:
+        import shlex
+        quoted = shlex.join(parts)
     return {
         "claude_desktop": {"mcpServers": {"pzkpfw": entry}},
         "cursor": {"mcpServers": {"pzkpfw": entry}},
         "vscode": {"servers": {"pzkpfw": entry}},
         "opencode": {"mcp": {"servers": {"pzkpfw": {"type": "local", "command": [command, *args]}}}},
-        "claude_cli": "claude mcp add pzkpfw -- " + " ".join([command, *args]),
+        "claude_cli": "claude mcp add pzkpfw -- " + quoted,
         "json": json.dumps({"mcpServers": {"pzkpfw": entry}}, ensure_ascii=False, indent=2),
     }
 

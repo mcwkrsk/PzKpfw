@@ -198,12 +198,21 @@ def _pid_alive(pid) -> bool:
     if os.name == "nt":
         try:
             import ctypes
+            from ctypes import wintypes
             kernel32 = ctypes.windll.kernel32
+            # Without an explicit restype the HANDLE would be truncated to c_int
+            # and handles >= 2^31 would look dead (their discovery file would be
+            # deleted); wintypes.HANDLE is c_void_p and keeps the full value.
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE,
+                                                    ctypes.POINTER(wintypes.DWORD))
             handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
             if not handle:
                 return False
             try:
-                code = ctypes.c_ulong()
+                code = wintypes.DWORD()
                 if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                     return False
                 return code.value == 259                        # STILL_ACTIVE
@@ -274,6 +283,8 @@ def _read_pending() -> dict | None:
 
 
 def _write_pending(pid: int, project_path: str | None) -> None:
+    """(Re)write the launch record after the spawn: the real pid replaces the
+    claimer's own pid so concurrent shims watch the application, not the shim."""
     payload = {"app": SERVER_NAME, "pid": int(pid), "at": time.time()}
     if project_path:
         payload["project_path"] = str(project_path)
@@ -283,6 +294,29 @@ def _write_pending(pid: int, project_path: str | None) -> None:
         _pending_path().write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
+
+
+def _claim_pending(project_path: str | None) -> bool:
+    """Claim the launch record exclusively — two shims, one window.
+
+    Each MCP client runs its own shim process, so the record must be claimed
+    with exclusive file creation: the winner writes its own (alive) pid first
+    and replaces it with the spawned application's pid; a loser sees a valid
+    claim and waits for the launch instead of spawning. Returns False when
+    another process already holds the record."""
+    try:
+        folder = _data_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        payload = {"app": SERVER_NAME, "pid": os.getpid(), "at": time.time()}
+        if project_path:
+            payload["project_path"] = str(project_path)
+        with open(_pending_path(), "x", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False))
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        return True      # the record cannot be guarded safely: proceed without it
 
 
 def _clear_pending() -> None:
@@ -398,13 +432,26 @@ def _ensure_app(project_path: str | None = None):
     argv, cwd, env = command
     if project_path:
         argv = [*argv, str(project_path)]
+    if not _claim_pending(project_path):
+        # Another shim (another MCP client) is launching right now: wait for
+        # the launch already in flight instead of opening a second window.
+        pending = _read_pending()
+        deadline = float(pending["at"]) + LAUNCH_WAIT if pending else time.time()
+        info = _wait_for_app(max(deadline, time.time()))
+        if info is not None:
+            _clear_pending()
+            return info, None
+        return None, {"code": "APP_STARTING",
+                      "message": "PzKpfw запускается, но ещё не открыл сервер; повторите вызов",
+                      "retry_after": _retry_after(pending)}
     process = _spawn(argv, cwd, env)
     if process is None:
+        _clear_pending()
         return None, {"code": "APP_NOT_RUNNING",
                       "message": "PzKpfw не удалось запустить: проверьте, что программа установлена, "
                                  "и повторите вызов."}
     _log(f"запускаю PzKpfw (pid {process.pid}): {argv[0]}")
-    _write_pending(process.pid, project_path)
+    _write_pending(process.pid, project_path)   # the real pid replaces the claim
     info = _wait_for_app(time.time() + LAUNCH_WAIT)
     if info is not None:
         _clear_pending()
@@ -570,10 +617,11 @@ def _tool_app_status(state, arguments: dict) -> dict:
         return {"ok": True, "state": {}, "running": True, "pid": info.get("pid"),
                 "note": "приложение отвечает на ping, вызов app_status не успел",
                 "text": "PzKpfw is running (busy)"}
-    return {"ok": False, "state": {}, "running": False, "reason": "приложение не отвечает",
-            "error": {"code": "APP_NOT_RUNNING", "message": "файл обнаружения устарел: "
-                                                            "приложение не отвечает на запрос"},
-            "text": "APP_NOT_RUNNING: the discovery file is stale"}
+    # The ping already went through, so the application is alive whatever the
+    # status probe returned: say so instead of blaming a stale discovery file.
+    return {"ok": True, "state": {}, "running": True, "pid": info.get("pid"),
+            "note": f"приложение отвечает на ping, но app_status не выполнился (HTTP {status})",
+            "text": "PzKpfw is running (status call failed)"}
 
 
 def _tool_launch_app(state, arguments: dict) -> dict:
