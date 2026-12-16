@@ -189,6 +189,17 @@ def _read_discovery(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _pid_from_name(path: Path) -> int | None:
+    """The pid encoded in a discovery file name (mcp-<pid>.json), if any."""
+    stem = path.stem
+    if not stem.startswith(DISCOVERY_PREFIX):
+        return None
+    try:
+        return int(stem[len(DISCOVERY_PREFIX):])
+    except ValueError:
+        return None
+
+
 def _pid_alive(pid) -> bool:
     """True while the process exists. os.kill is unsafe on Windows (it terminates),
     so pid liveness goes through OpenProcess/GetExitCodeProcess there."""
@@ -221,7 +232,11 @@ def _pid_alive(pid) -> bool:
                 code = wintypes.DWORD()
                 if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                     return False
-                return code.value == 259                        # STILL_ACTIVE
+                # STILL_ACTIVE (259) means alive. An API limitation: a process
+                # that truly exited with code 259 is indistinguishable from a
+                # live one, so its records survive until the next TTL cleanup.
+                # Accepted — the ТЗ itself prescribes OpenProcess/GetExitCodeProcess.
+                return code.value == 259
             finally:
                 kernel32.CloseHandle(handle)
         except Exception:  # noqa: BLE001 - an error here must not look like a live process
@@ -260,6 +275,16 @@ def _discover() -> dict | None:
     for path in paths:
         data = _read_discovery(path)
         if not data or data.get("host") != "127.0.0.1" or not data.get("port") or not data.get("token"):
+            # Broken record (unparseable — e.g. truncated mid-write — or missing
+            # host/port/token): remove it when its process is gone so junk does
+            # not accumulate. An unparseable file carries no pid of its own:
+            # fall back to the pid encoded in the file name (mcp-<pid>.json).
+            pid = data.get("pid") if data else _pid_from_name(path)
+            if isinstance(pid, int) and not _pid_alive(pid):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
             continue
         if not _pid_alive(data.get("pid")):
             try:
@@ -309,7 +334,12 @@ def _read_pending() -> dict | None:
 
 def _clear_stale_pending(data: dict) -> None:
     """Delete a stale record only while it is still the same record: a
-    concurrent shim may have claimed a fresh one in the meantime."""
+    concurrent shim may have claimed a fresh one in the meantime.
+    The read-compare-unlink sequence cannot be atomic — the OS offers no
+    compare-and-swap for files: a fresh claim created in the microsecond
+    window between the compare and the unlink could still be removed.
+    Accepted residual risk (the worst outcome is one rare duplicate window);
+    a fresh claim is normally still being written (os.link) at compare time."""
     try:
         if _read_discovery(_pending_path()) == data:
             _pending_path().unlink(missing_ok=True)
@@ -335,6 +365,21 @@ def _write_pending(pid: int, project_path: str | None) -> None:
         pass
 
 
+def _sweep_pending_temps(folder: Path) -> None:
+    """Remove temp files orphaned by a shim killed mid-claim: a legitimate
+    temp file lives for milliseconds, so anything minutes old is junk that
+    would otherwise never be scanned (the globbers look at mcp-*.json only)."""
+    try:
+        for tmp in folder.glob("launch.pending.*.tmp"):
+            try:
+                if time.time() - tmp.stat().st_mtime > 300:
+                    tmp.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _claim_pending(project_path: str | None) -> bool:
     """Claim the launch record atomically — two shims, one window.
 
@@ -348,6 +393,7 @@ def _claim_pending(project_path: str | None) -> bool:
     try:
         folder = _data_dir()
         folder.mkdir(parents=True, exist_ok=True)
+        _sweep_pending_temps(folder)
         payload = {"app": SERVER_NAME, "pid": os.getpid(), "at": time.time()}
         if project_path:
             payload["project_path"] = str(project_path)

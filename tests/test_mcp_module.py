@@ -390,6 +390,66 @@ class ShimProxyTests(unittest.TestCase):
         self.assertGreater(payload["data"]["actions"], 3)
 
 
+class ShimCleanupTests(unittest.TestCase):
+    """Junk cleanup in the data folder: broken discovery files and orphaned
+    claim temp files must not accumulate (review rounds 3-4)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {
+            "XDG_CONFIG_HOME": self.tmp.name, "APPDATA": self.tmp.name,
+            "XDG_DATA_HOME": self.tmp.name, "LOCALAPPDATA": self.tmp.name,
+            "PZKPFW_SECRETS": "file"})
+        self.env.start()
+        self.shim = _import_shim()
+        self.data = self.shim._data_dir()
+        self.data.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _dead_pid() -> int:
+        """A pid that existed and is now gone (deterministic on every OS)."""
+        import subprocess
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        time.sleep(0.2)
+        return proc.pid
+
+    def test_broken_discovery_file_of_a_dead_process_is_removed(self):
+        # A truncated file carries no pid of its own: the file name does.
+        dead = self._dead_pid()
+        broken = self.data / f"{self.shim.DISCOVERY_PREFIX}{dead}.json"
+        broken.write_text('{"app": "PzKpfw", "pid": 99', encoding="utf-8")
+        self.shim._discover()
+        self.assertFalse(broken.exists(), "a dead process's broken record must be cleaned")
+        # A broken record of a LIVE process survives: it may still be written.
+        young = self.data / f"{self.shim.DISCOVERY_PREFIX}{os.getpid()}.json"
+        young.write_text('{"app": "PzKpfw"', encoding="utf-8")
+        self.shim._discover()
+        self.assertTrue(young.exists(), "a live process's record must survive")
+        young.unlink()
+
+    def test_orphaned_claim_temp_files_are_swept(self):
+        # A temp file older than a few minutes can only be an orphan of a
+        # shim killed mid-claim; a young one belongs to a running claim.
+        old = self.data / f"launch.pending.{os.getpid()}.tmp"
+        old.write_text("junk", encoding="utf-8")
+        past = time.time() - 600
+        os.utime(old, (past, past))
+        fresh = self.data / "launch.pending.fresh.tmp"
+        fresh.write_text("junk", encoding="utf-8")
+        try:
+            self.assertTrue(self.shim._claim_pending(None))
+            self.assertFalse(old.exists(), "an orphaned temp file must be swept")
+            self.assertTrue(fresh.exists(), "a young temp file belongs to a running claim")
+        finally:
+            self.shim._clear_pending()
+            fresh.unlink(missing_ok=True)
+
+
 class ClientConfigTests(unittest.TestCase):
     """The configurations the panel copies and get_mcp_config returns (1.5.1)."""
 
