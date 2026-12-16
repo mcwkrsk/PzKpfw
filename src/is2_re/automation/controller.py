@@ -36,15 +36,29 @@ ERROR_CODES = ("NO_PROJECT", "NOT_FOUND", "PRECONDITION_FAILED", "NEEDS_CONFIRM"
 DEFAULT_TIMEOUT = 30.0
 EXPORT_TIMEOUT = 120.0
 CONFIRM_TIMEOUT = 120.0
+# An AI client counts as connected while it calls within this window; HTTP has no
+# disconnect event, so silence for longer than this means «клиент не подключён».
+CLIENT_CONNECTED_WINDOW = 120.0
 
 # Extensions the controller will write to / read from (absolute paths only).
 ALLOWED_EXTENSIONS = {".is2", ".svg", ".html", ".csv", ".docx", ".xml"}
 # Projects may also be opened with .xml (IS-2 accepts it).
 OPEN_EXTENSIONS = {".is2", ".xml"}
 
-# Buttons ui_click must never press (deletion, file replacement, destructive choices).
-FORBIDDEN_TEXT = ("удалить", "delete", "из файла", "from file", "не сохранять", "discard",
-                  "заменить файл", "replace file", "перезаписать", "overwrite")
+# Buttons click_button/answer_dialog must never press (deletion, file replacement,
+# destructive choices). The UI runs in 8 locales, so the destructive words are
+# listed for every one of them; a false positive only pushes the AI to a dedicated
+# tool, a false negative would let it destroy data.
+FORBIDDEN_TEXT = (
+    "удалить", "из файла", "не сохранять", "заменить файл", "перезаписать",              # ru (+ ru_pre1918: те же слова)
+    "delete", "don't save", "don’t save", "discard", "from file", "replace file", "overwrite",  # en
+    "видалити", "з файла", "із файла", "не зберігати", "перезаписати", "замінити файл",   # uk
+    "löschen", "nicht speichern", "überschreiben", "verwerfen", "datei ersetzen",        # de
+    "supprimer", "ne pas enregistrer", "écraser", "abandonner", "remplacer le fichier",  # fr
+    "eliminar", "no guardar", "sobrescribir", "descartar", "sustituir archivo",          # es
+    "מחיקה", "למחוק", "אל תשמור", "לא לשמור", "להחליף קובץ",                             # he
+    "διαγραφή", "χωρίς αποθήκευση", "απόρριψη", "αντικατάσταση αρχείου",                 # el
+)
 
 
 class AutomationError(RuntimeError):
@@ -81,7 +95,7 @@ class Controller:
         self.window = window
         self.tools: dict[str, Tool] = {}
         self.journal: list[dict] = []          # newest last, capped
-        self.client_connected = False          # set by the IPC server on activity
+        self.client_last_seen = 0.0            # set by the IPC server on activity
         self._enabled = False                  # «Разрешить управление» — off until the human turns it on
         self._register_all()
 
@@ -94,6 +108,11 @@ class Controller:
     @enabled.setter
     def enabled(self, value: bool) -> None:
         self._enabled = bool(value)
+
+    @property
+    def client_connected(self) -> bool:
+        """True while an AI client has called within CLIENT_CONNECTED_WINDOW seconds."""
+        return (time.time() - self.client_last_seen) < CLIENT_CONNECTED_WINDOW
 
     # ---- settings ---------------------------------------------------------------------------------
     @property
@@ -384,6 +403,11 @@ class Controller:
         if target is None:
             raise AutomationError("NOT_FOUND", f"no button {button_text!r}/{role!r} on the dialog; "
                                                f"buttons: {[b.text() for b in buttons]}")
+        if any(bad in target.text().lower() for bad in FORBIDDEN_TEXT):
+            raise AutomationError("PRECONDITION_FAILED",
+                                  f"«{target.text()}» is a destructive button; use the dedicated "
+                                  f"confirm-guarded tools (delete_action, save_as, …) instead of "
+                                  f"answer_dialog")
         target.click()
         return {"clicked": target.text(), "dialog": modal.windowTitle()}
 

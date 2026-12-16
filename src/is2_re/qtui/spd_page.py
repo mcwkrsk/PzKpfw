@@ -61,7 +61,7 @@ class SpdPage(QWidget):
         self.convert_button.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self.convert_button)
         for kind, text in KINDS:
-            menu.addAction(text, lambda k=kind: self.convert(k))
+            menu.addAction(text, lambda k=kind: self._guarded(self.convert, k))
         self.convert_button.setMenu(menu)
         for widget in (self.tree_button, self.add_root_button, self.add_child_button, self.insert_before_button,
                        self.insert_after_button, self.labels_button, self.up_button, self.down_button,
@@ -573,41 +573,43 @@ class SpdPage(QWidget):
             return
         menu = QMenu(self)
         if ident:
-            menu.addAction(tr("+ Дочернее"), self.add_child)
-            menu.addAction(tr("Вставить до"), lambda: self.insert(False))
-            menu.addAction(tr("Вставить после"), lambda: self.insert(True))
+            menu.addAction(tr("+ Дочернее"), lambda: self._guarded(self.add_child))
+            menu.addAction(tr("Вставить до"), lambda: self._guarded(self.insert, False))
+            menu.addAction(tr("Вставить после"), lambda: self._guarded(self.insert, True))
             sub = menu.addMenu(tr("Изменить конструкцию"))
             for kind, text in KINDS:
-                sub.addAction(text, lambda k=kind: self.convert(k))
+                sub.addAction(text, lambda k=kind: self._guarded(self.convert, k))
             if self.doc.action(ident).get("type") == "1":
-                menu.addAction(tr("Условия ветвей…"), self.alternative_labels)
+                menu.addAction(tr("Условия ветвей…"), lambda: self._guarded(self.alternative_labels))
             menu.addSeparator()
             if self.doc.composition_children(ident):
-                menu.addAction(tr("Открыть лист"), lambda: self.open_block(ident))
-            menu.addAction(tr("Удалить"), self.delete)
+                menu.addAction(tr("Открыть лист"), lambda: self._guarded(self.open_block, ident))
+            menu.addAction(tr("Удалить"), lambda: self._guarded(self.delete))
         else:
-            menu.addAction(tr("+ Корневое"), self.add_root)
-            menu.addAction(tr("Вписать"), self.view.fit)
+            menu.addAction(tr("+ Корневое"), lambda: self._guarded(self.add_root))
+            menu.addAction(tr("Вписать"), lambda: self._guarded(self.view.fit))
         menu.exec(position)
+
+    def _guarded(self, fn, *args):
+        """Run fn(*args) from a menu action and report unexpected errors in a dialog
+        (menus bypass the central error guard of widgets.button())."""
+        try:
+            fn(*args)
+        except Exception as exc:  # noqa: BLE001 - the user must see the error
+            QMessageBox.warning(self, tr("Ошибка"), str(exc))
 
     # ---- commands ----------------------------------------------------------------------------------
     def _apply(self, label_text, edit, select_result=False):
         """session.change without any dialog: exceptions propagate to the caller.
-        Buttons use ``_change`` (which reports the error), MCP uses these commands.
-        While an MCP tool runs the label gets its «MCP: » prefix (one Ctrl+Z step)."""
+        Buttons and menu actions reach these commands through the error guards of
+        widgets.button() / SpdPage._guarded(); MCP calls them directly. While an
+        MCP tool runs the label gets its «MCP: » prefix (one Ctrl+Z step)."""
         prefix = getattr(self.window, "_mcp_label", "")
         result = self.window.session.change(prefix + label_text, edit)
         if select_result and isinstance(result, str):
             self.select(result)
         self.status.emit(label_text)
         return result
-
-    def _change(self, label_text, edit, select_result=False):
-        try:
-            return self._apply(label_text, edit, select_result=select_result)
-        except Exception as exc:
-            QMessageBox.warning(self, tr("Действие"), str(exc))
-            return None
 
     def _ask_new_action(self, title, *, with_kind=True):
         name = QLineEdit(tr("Новое действие"))

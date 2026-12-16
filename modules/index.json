@@ -16,7 +16,7 @@
       ],
       "sha256": "889244a9ef422584d7291f9c76fb55b200f75c9d69c25be5ffda8872c36cc197",
       "size": 116967,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.4.1/ai-assistant-1.3.1.zip"
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/ai-assistant-1.3.1.zip"
     },
     {
       "id": "is2-check",
@@ -33,7 +33,7 @@
       ],
       "sha256": "80027a94a6057cb8262f4178a0d8e63210ea2ea5b039983aa2498eeb52a55066",
       "size": 151218,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.4.1/is2-check-1.4.0.zip"
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/is2-check-1.4.0.zip"
     },
     {
       "id": "mcp",
@@ -49,9 +49,9 @@
       "toolkits": [
         "qt"
       ],
-      "sha256": "196adedc97f3b324faa2c27d37144cc169785937ec0fe294e25bae296098495c",
-      "size": 20317,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.4.1/mcp-1.5.0.zip"
+      "sha256": "abdd077307e6a6a310c01dd0a1f13181d93ae8463c9e4137f4a2e7036f94a3a0",
+      "size": 21972,
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/mcp-1.5.0.zip"
     },
     {
       "id": "werden",
@@ -68,7 +68,7 @@
       ],
       "sha256": "bc52433b3186757013c03134c2410b77b378d3648cc75ee5ae64c30ab25213bd",
       "size": 11556,
-      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.4.1/werden-1.4.1.zip"
+      "url": "https://github.com/mcwkrsk/PzKpfw/releases/download/v1.5.0/werden-1.4.1.zip"
     }
   ]
 }

@@ -308,6 +308,123 @@ class AutomationTests(unittest.TestCase):
         ok_batch = self.call("batch_edits", {"edits": [{"tool": "rename_action", "args": [root_id, "Имя"]}]})
         self.assertTrue(ok_batch["ok"], ok_batch)
 
+    # ---- human confirmation of dangerous operations (review fixes C1/S5) -------------------------
+    def _root_action_id(self):
+        return self.call("get_action_tree")["data"]["tree"][0]["id"]
+
+    def test_confirm_yes_performs_the_deletion(self):
+        self.open_project()
+        self.controller.confirm_dangerous = True
+        root_id = self._root_action_id()
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.Yes):
+            answer = self.call("delete_action", {"action": root_id, "confirm": True})
+        self.assertTrue(answer["ok"], answer)
+        self.assertFalse(self.call("get_action", {"action": root_id})["ok"])
+
+    def test_confirm_no_declines_and_changes_nothing(self):
+        self.open_project()
+        self.controller.confirm_dangerous = True
+        root_id = self._root_action_id()
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.No):
+            answer = self.call("delete_action", {"action": root_id, "confirm": True})
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["error"]["code"], "USER_DECLINED_OR_TIMEOUT")
+        self.assertTrue(self.call("get_action", {"action": root_id})["ok"])   # nothing was deleted
+
+    def test_confirm_timeout_declines(self):
+        # The dialog really runs with a short CONFIRM_TIMEOUT: its timer rejects it.
+        self.open_project()
+        self.controller.confirm_dangerous = True
+        root_id = self._root_action_id()
+        from is2_re.automation import controller as ctrl
+        with mock.patch.object(ctrl, "CONFIRM_TIMEOUT", 0.05):
+            answer = self.call("delete_action", {"action": root_id, "confirm": True})
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["error"]["code"], "USER_DECLINED_OR_TIMEOUT")
+        self.assertTrue(self.call("get_action", {"action": root_id})["ok"])
+
+    def test_restore_backup_confirms_even_when_clean(self):
+        # S5: restoring always asks the human, not only on a dirty session.
+        self.open_project()
+        self.assertFalse(self.window.session.dirty)
+        self.controller.confirm_dangerous = True
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QMessageBox
+        fake = SimpleNamespace(path=Path(self.tmp.name) / "backup.is2",
+                               created_at="2026-01-01T00:00:00", size_bytes=10)
+        asked = []
+
+        def record_and_decline(box, *_args):
+            asked.append(box.text())
+            return QMessageBox.No
+
+        with mock.patch("is2_re.automation.tools_project.list_project_backups", return_value=[fake]), \
+                mock.patch.object(QMessageBox, "exec", record_and_decline):
+            answer = self.call("restore_backup", {"confirm": True})
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["error"]["code"], "USER_DECLINED_OR_TIMEOUT")
+        self.assertTrue(asked, "the human was never asked although the session is clean")
+
+    def test_werden_bridge_destructive_ops_need_confirm(self):
+        # C1: the WERDEN bridge must not bypass the deletion gate.
+        self.open_project()
+        root_id = self._root_action_id()
+        refused = self.call("run_werden_tool", {"tool": "delete_action", "args": [root_id],
+                                                "kwargs": {"cascade": True}})
+        self.assertFalse(refused["ok"])
+        self.assertEqual(refused["error"]["code"], "NEEDS_CONFIRM")
+        program = self.call("run_werden_program", {"program": f"act(delete_action, {root_id})"})
+        self.assertFalse(program["ok"])
+        self.assertEqual(program["error"]["code"], "NEEDS_CONFIRM")
+        batch = self.call("batch_edits", {"edits": [{"tool": "delete_action", "args": [root_id]}]})
+        self.assertFalse(batch["ok"])
+        self.assertEqual(batch["error"]["code"], "NEEDS_CONFIRM")
+        self.assertTrue(self.call("get_action", {"action": root_id})["ok"])   # nothing was deleted
+
+    def test_werden_bridge_destructive_ops_need_the_human(self):
+        self.open_project()
+        self.controller.confirm_dangerous = True
+        root_id = self._root_action_id()
+        # WERDEN's delete_action refuses actions with matrix links, so the human
+        # flow runs on a freshly added leaf action instead of the root.
+        added = self.call("run_werden_tool", {"tool": "add_action", "args": ["MCP-удаление", "0", root_id]})
+        self.assertTrue(added["ok"], added)
+        temp_id = added["data"]["created_id"]
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.No):
+            declined = self.call("run_werden_tool", {"tool": "delete_action", "args": [temp_id],
+                                                     "confirm": True})
+        self.assertEqual(declined["error"]["code"], "USER_DECLINED_OR_TIMEOUT")
+        self.assertTrue(self.call("get_action", {"action": temp_id})["ok"])
+        with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.Yes):
+            done = self.call("run_werden_tool", {"tool": "delete_action", "args": [temp_id],
+                                                 "confirm": True})
+        self.assertTrue(done["ok"], done)
+        self.assertFalse(self.call("get_action", {"action": temp_id})["ok"])
+
+    def test_button_guard_reports_errors(self):
+        # S6: a raising button slot must reach the user as a dialog, not vanish
+        # into the Qt event loop.
+        from PySide6.QtWidgets import QMessageBox
+        from is2_re.qtui.widgets import button
+
+        def boom():
+            raise ValueError("тест ошибки")
+
+        recorded = []
+        with mock.patch.object(QMessageBox, "warning",
+                               side_effect=lambda parent, title, text: recorded.append((title, text))):
+            bad = button("Тест", boom)
+            bad.click()
+            calls = []
+            good = button("Норм", lambda: calls.append(1))
+            good.click()
+        self.assertEqual(len(recorded), 1)
+        self.assertIn("тест ошибки", recorded[0][1])
+        self.assertEqual(calls, [1])
+
     def test_modal_dialog_blocks_other_tools(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QDialog
@@ -417,6 +534,63 @@ class IpcServerTests(unittest.TestCase):
         status, answer = self.call_async("/call", {"name": "app_status"}, origin="http://evil.example")
         self.assertEqual(status, 403)
         self.assertFalse(answer["ok"])
+
+    def _raw_status(self, *, host=None, origin=None, token=None):
+        """One raw HTTP/1.1 request with full control over the headers."""
+        import socket
+        payload = json.dumps({"name": "app_status"}).encode("utf-8")
+        lines = ["POST /call HTTP/1.1",
+                 f"Host: {host if host is not None else f'127.0.0.1:{self.port}'}",
+                 f"X-PzKpfw-Token: {token if token is not None else self.token}",
+                 f"Content-Length: {len(payload)}",
+                 "Connection: close"]
+        if origin is not None:
+            lines.append(f"Origin: {origin}")
+        raw = ("\r\n".join(lines) + "\r\n\r\n").encode("utf-8") + payload
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(raw)
+            chunks = []
+            while True:
+                part = sock.recv(4096)
+                if not part:
+                    break
+                chunks.append(part)
+        head = b"".join(chunks).split(b"\r\n", 1)[0].decode("ascii", "replace")
+        parts = head.split()
+        return int(parts[1]) if len(parts) > 1 else 0
+
+    def raw_call(self, **kwargs):
+        """raw_call from a worker thread while the GUI thread pumps events."""
+        box = {}
+
+        def worker():
+            box["status"] = self._raw_status(**kwargs)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        deadline = time.time() + 20
+        while thread.is_alive() and time.time() < deadline:
+            self.pump(2)
+        thread.join(timeout=5)
+        return box.get("status")
+
+    def test_host_header_tricks_are_refused(self):
+        self.assertEqual(self.raw_call(), 200)
+        self.assertEqual(self.raw_call(host="evil.example"), 403)
+        self.assertEqual(self.raw_call(host=f"localhost:{self.port + 1}"), 403)
+        self.assertEqual(self.raw_call(host="127.0.0.1"), 403)          # port missing
+
+    def test_non_ascii_token_gets_403_not_a_crash(self):
+        # M1: a non-ASCII token must be a clean 403, not a TypeError in the handler.
+        self.assertEqual(self.raw_call(token="секретный-токен"), 403)
+        self.assertEqual(self.raw_call(), 200)                          # server still fine
+
+    def test_origin_tricks_are_refused(self):
+        # M2: exact host match — «localhost.evil.com» must not pass a prefix check.
+        self.assertEqual(self.raw_call(origin="http://localhost.evil.com"), 403)
+        self.assertEqual(self.raw_call(origin="http://127.0.0.1.evil.example"), 403)
+        self.assertEqual(self.raw_call(origin="http://127.0.0.1"), 200)
+        self.assertEqual(self.raw_call(origin="http://localhost"), 200)
 
     def test_call_reaches_the_controller(self):
         self.window.open_project(str(SAMPLE))

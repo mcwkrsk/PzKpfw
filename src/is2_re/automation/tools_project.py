@@ -34,8 +34,8 @@ def register(c):
         if window.session.dirty and not c.confirm(tr("Несохранённые изменения"),
                                                   tr("Создать новый проект? Несохранённые изменения будут потеряны.")):
             raise AutomationError("USER_DECLINED_OR_TIMEOUT", "creating a new project was declined")
-        name = str(params.get("name") or "Новый проект").strip()
-        root_title = str(params.get("root_title") or "Проектировочный расчёт").strip()
+        name = str(params.get("name") or tr("Новый проект")).strip()
+        root_title = str(params.get("root_title") or tr("Проектировочный расчёт")).strip()
         author = str(params.get("author") or "")
         try:
             window.create_project(name, root_title, author=author)
@@ -147,7 +147,7 @@ def register(c):
         label_text = c.session().redo()
         if label_text is None:
             raise AutomationError("PRECONDITION_FAILED", "nothing to redo")
-        c.window.show_status("Повторено: " + label_text)
+        c.window.show_status(tr("Повторено") + ": " + label_text)
         return {"redone": label_text}
 
     @c.tool("restore_recovery", "Restore unsaved work (восстановить несохранённую работу) left by a previous "
@@ -155,7 +155,7 @@ def register(c):
                 "project is replaced (the application may ask the human).", destructive=True,
             schema={"type": "object", "properties": {
                 "index": {"type": "integer", "description": "Which recovery copy (default: newest)."},
-                "confirm": {"type": "boolean", "description": "Required true."}}}, )
+                "confirm": {"type": "boolean", "description": "Required true."}}})
     def restore_recovery(params):
         if not params.get("confirm", False):
             raise AutomationError("NEEDS_CONFIRM", "restore_recovery replaces the open project; "
@@ -213,9 +213,11 @@ def register(c):
             raise AutomationError("NOT_FOUND", "there are no backups of this project")
         index = params.get("index")
         record = records[int(index)] if index is not None and 0 <= int(index) < len(records) else records[0]
-        if session.dirty and not c.confirm(tr("Резервные копии"),
-                                           tr("Заменить файл проекта выбранной копией? Несохранённые "
-                                              "изменения будут потеряны.")):
+        # Restoring always replaces the project file, so the human confirms every time
+        # (not only when there are unsaved changes).
+        if not c.confirm(tr("Резервные копии"),
+                         tr("Заменить файл проекта выбранной копией? Несохранённые "
+                            "изменения будут потеряны.")):
             raise AutomationError("USER_DECLINED_OR_TIMEOUT", "restoring the backup was declined")
         try:
             restore_project_backup(record.path, session.path, overwrite=True)

@@ -105,16 +105,9 @@ class _Page(QWidget):
     def doc(self):
         return self.window.session.doc
 
-    def change(self, text, edit):
-        """With a dialog on error: the buttons use this."""
-        try:
-            return self.apply_change(text, edit)
-        except Exception as exc:
-            QMessageBox.warning(self, tr("Ошибка"), str(exc))
-            return None
-
     def apply_change(self, text, edit):
         """session.change without any dialog: exceptions propagate to the caller.
+        Buttons reach this through the central error guard of widgets.button().
         While an MCP tool runs the label gets its «MCP: » prefix (one Ctrl+Z step)."""
         prefix = getattr(self.window, "_mcp_label", "")
         result = self.window.session.change(prefix + text, edit)

@@ -7,8 +7,28 @@ document untouched. Here each call becomes exactly one ``session.change`` step
 """
 from __future__ import annotations
 
+import re
+
+from ..i18n import tr
 from ..werden import WERDEN_TOOLS, WerdenError, apply_program, apply_tool
 from .controller import AutomationError
+
+# WERDEN registry operations that destroy data; they go through the same gate as
+# the dedicated delete_* tools (confirm=true from the AI + the human's dialog).
+_DESTRUCTIVE_WERDEN = ("delete_action", "delete_object", "delete_parameter")
+
+
+def _guard_destructive(c, params, names):
+    """Require confirm=true and the human's confirmation for destructive WERDEN ops."""
+    bad = [n for n in names if n in _DESTRUCTIVE_WERDEN]
+    if not bad:
+        return
+    if not params.get("confirm", False):
+        c.require_confirm("this WERDEN call", {"operations": bad})
+    if not c.confirm(tr("Подтверждение удаления"),
+                     tr("Операция WERDEN удалит данные из проекта. Продолжить?")):
+        raise AutomationError("USER_DECLINED_OR_TIMEOUT",
+                              "the destructive WERDEN operation was declined or timed out")
 
 
 def _run_one(doc, tool, args, kwargs):
@@ -27,13 +47,17 @@ def register(c):
                 "update_parameter, set_parameter_object, add_object, delete_object, delete_parameter, "
                 "add_matrix_link, remove_matrix_link, drop_matrix_links, set_matrix_link_power, "
                 "add_alternative_argument, set_alternative_labels. Pre/Post checks guard every step; "
-                "a refusal changes nothing. One undo step.",
+                "a refusal changes nothing. One undo step. The destructive operations (delete_action, "
+                "delete_object, delete_parameter) require confirm=true and the human's approval.",
+            destructive=True,
             schema={"type": "object", "properties": {
                 "tool": {"type": "string", "description": "Registry tool name."},
                 "args": {"type": "array", "items": {}, "description": "Positional arguments (None = the "
                                                                       "«none» atom)."},
                 "kwargs": {"type": "object", "description": "Keyword arguments (value=, cascade=, "
-                                                                   "if_absent=…)."}},
+                                                                   "if_absent=…)."},
+                "confirm": {"type": "boolean", "description": "Required true for destructive operations "
+                                                              "(delete_action, delete_object, delete_parameter)."}},
                 "required": ["tool"]})
     def run_werden_tool(params):
         tool = str(params.get("tool") or "").strip()
@@ -41,6 +65,7 @@ def register(c):
         kwargs = dict(params.get("kwargs") or {})
         if tool not in WERDEN_TOOLS:
             raise AutomationError("NOT_FOUND", f"unknown WERDEN tool {tool!r}; known: {sorted(WERDEN_TOOLS)}")
+        _guard_destructive(c, params, [tool])
 
         def edit(doc):
             return _run_one(doc, tool, args, kwargs)
@@ -53,11 +78,15 @@ def register(c):
 
     @c.tool("run_werden_program", "Run a WERDEN text program (несколько операций одной транзакцией): "
                 "mode Expressive reads only, Cognitive records hypotheses without writing, Executable "
-                "acts. The whole program is one undo step; a refusal changes nothing.",
+                "acts. The whole program is one undo step; a refusal changes nothing. A program with "
+                "destructive operations (delete_action, delete_object, delete_parameter) requires "
+                "confirm=true and the human's approval.",
+            destructive=True,
             schema={"type": "object", "properties": {
                 "program": {"type": "string", "description": "WERDEN program text."},
                 "mode": {"type": "string", "enum": ["Expressive", "Cognitive", "Executable"],
-                         "description": "Default: Executable."}},
+                         "description": "Default: Executable."},
+                "confirm": {"type": "boolean", "description": "Required true for destructive operations."}},
                 "required": ["program"]})
     def run_werden_program(params):
         text = str(params.get("program") or "")
@@ -66,6 +95,8 @@ def register(c):
         mode = str(params.get("mode") or "Executable")
         if mode not in ("Expressive", "Cognitive", "Executable"):
             raise AutomationError("BAD_REQUEST", f"mode must be Expressive, Cognitive or Executable, got {mode!r}")
+        found = [n for n in _DESTRUCTIVE_WERDEN if re.search(rf"\b{re.escape(n)}\b", text)]
+        _guard_destructive(c, params, found)
 
         def edit(doc):
             return apply_program(doc, text, mode=mode, max_steps=1000)
@@ -81,9 +112,13 @@ def register(c):
 
     @c.tool("batch_edits", "Run several WERDEN registry tools as ONE undoable step (один шаг отмены): "
                 "a list of {tool, args, kwargs}. All of them or none: the first refusal aborts the "
-                "whole batch.", schema={"type": "object", "properties": {
+                "whole batch. A batch with destructive operations (delete_action, delete_object, "
+                "delete_parameter) requires confirm=true and the human's approval.",
+            destructive=True,
+            schema={"type": "object", "properties": {
                 "edits": {"type": "array", "items": {"type": "object"},
-                          "description": "[{tool, args?, kwargs?}, …] in order."}},
+                          "description": "[{tool, args?, kwargs?}, …] in order."},
+                "confirm": {"type": "boolean", "description": "Required true for destructive operations."}},
                 "required": ["edits"]})
     def batch_edits(params):
         edits = params.get("edits")
@@ -92,6 +127,7 @@ def register(c):
         for i, item in enumerate(edits):
             if not isinstance(item, dict) or not item.get("tool"):
                 raise AutomationError("BAD_REQUEST", f"edits[{i}] must be an object with a tool name")
+        _guard_destructive(c, params, [str(item["tool"]) for item in edits])
 
         def edit(doc):
             outputs = []

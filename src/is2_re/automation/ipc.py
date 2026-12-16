@@ -15,6 +15,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,7 +23,7 @@ from PySide6.QtCore import QObject, Signal
 
 from .. import __version__
 from ..installation import data_dir
-from .controller import DEFAULT_TIMEOUT, Controller
+from .controller import CONFIRM_TIMEOUT, DEFAULT_TIMEOUT, Controller
 
 DISCOVERY_PREFIX = "mcp-"
 MAX_BODY = 1 << 20  # 1 MiB is enough for every command (screenshots come back, not go in)
@@ -79,12 +80,21 @@ class _Handler(BaseHTTPRequestHandler):
                                                 f"localhost:{server.server_port}"):
             return False
         origin = self.headers.get("Origin")
-        if origin is not None and not origin.startswith(("http://127.0.0.1", "http://localhost")):
-            return False
+        if origin is not None:
+            from urllib.parse import urlparse
+            try:
+                host = urlparse(origin).hostname
+            except ValueError:
+                return False
+            if host not in ("127.0.0.1", "localhost"):
+                return False
         token = self.headers.get("X-PzKpfw-Token") or ""
         if not token and self.headers.get("Authorization", "").startswith("Bearer "):
             token = self.headers["Authorization"][7:]
-        return secrets.compare_digest(token, server.token)
+        try:
+            return secrets.compare_digest(token, server.token)
+        except TypeError:
+            return False   # a non-ASCII token header is simply not the secret
 
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -148,9 +158,14 @@ class _Server(ThreadingHTTPServer):
                               "message": "MCP control is disabled in the application; turn on "
                                          "«Разрешить управление» in the MCP panel"},
                     "text": "MCP_DISABLED_IN_APP: control is disabled in the application"}
-        controller.client_connected = True
+        controller.client_last_seen = time.time()
         tool = controller.tools.get(name)
-        timeout = (tool.timeout if tool is not None else DEFAULT_TIMEOUT) + DISPATCH_MARGIN
+        base = tool.timeout if tool is not None else DEFAULT_TIMEOUT
+        # A destructive tool may wait for the human confirmation dialog (up to
+        # CONFIRM_TIMEOUT); the worker must not time out before that dialog does.
+        if tool is not None and tool.destructive:
+            base = max(base, CONFIRM_TIMEOUT)
+        timeout = base + DISPATCH_MARGIN
         future: Future = Future()
         with self._lock:
             self._dispatcher.call.emit({"name": name, "params": params, "future": future})
@@ -204,22 +219,23 @@ class McpServer:
         self.port = self.server.server_address[1]
         thread = threading.Thread(target=self.server.serve_forever, name="pzkpfw-mcp", daemon=True)
         thread.start()
-        self._server_thread = thread
+        self._cleanup_stale_discovery()
         self._write_discovery()
         return {"port": self.port, "token": self.token}
 
     def stop(self) -> None:
-        """Stop listening and remove the discovery file («Отключить» must be instant)."""
+        """Stop listening and remove the discovery file.
+
+        The panel's «Отключить» does NOT call this: it gates every call with
+        MCP_DISABLED_IN_APP instead, so the stdio proxy never spawns a second
+        application while a client session is alive. stop() runs when the module
+        unloads or the application closes."""
         if self.server is None:
             return
         self.server.shutdown()
         self.server.server_close()
         self.server = None
         self._remove_discovery()
-
-    def refresh_discovery(self) -> None:
-        if self.server is not None:
-            self._write_discovery()
 
     # ---- discovery file -----------------------------------------------------------------------------------
     @property
@@ -242,3 +258,30 @@ class McpServer:
             self.discovery_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+    def _cleanup_stale_discovery(self) -> None:
+        """Remove discovery files of instances that are no longer listening (crashed
+        runs), so the stdio proxy does not ping dead ports one by one. A live
+        instance accepts a TCP connect on its port, so its file is kept."""
+        import socket
+        try:
+            paths = list(data_dir().glob(f"{DISCOVERY_PREFIX}*.json"))
+        except OSError:
+            return
+        for path in paths:
+            if path == self.discovery_path:
+                continue
+            alive = False
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                host, port = data.get("host"), int(data.get("port") or 0)
+                if host == "127.0.0.1" and port > 0:
+                    with socket.create_connection((host, port), timeout=0.5):
+                        alive = True
+            except (OSError, ValueError, TypeError):
+                alive = False
+            if not alive:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass

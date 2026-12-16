@@ -246,19 +246,30 @@ class ShimProxyTests(unittest.TestCase):
 
     def test_call_proxies_to_the_controller(self):
         info = self.shim._discover()
-        base = f"http://{info['host']}:{info['port']}"
-        answer = self.run_pumped(self.shim._call, base, info["token"],
-                                 "get_project_summary", {}, 30.0)
+        answer = self.run_pumped(self.shim._call, info, "get_project_summary", {}, 30.0)
         self.assertTrue(answer["ok"], answer)
         self.assertGreater(answer["data"]["actions"], 3)
 
     def test_call_is_refused_when_disabled(self):
         self.server.enabled = False
         info = self.shim._discover()
-        base = f"http://{info['host']}:{info['port']}"
-        answer = self.run_pumped(self.shim._call, base, info["token"], "app_status", {}, 30.0)
+        answer = self.run_pumped(self.shim._call, info, "app_status", {}, 30.0)
         self.assertFalse(answer["ok"])
         self.assertEqual(answer["error"]["code"], "MCP_DISABLED_IN_APP")
+
+    def test_call_rediscovers_after_a_restart(self):
+        # M4: a restarted application listens on a new port with a new token;
+        # the shim must rebind instead of failing forever.
+        info = self.shim._discover()
+        conn = dict(info)          # the shim updates its own connection dict in place
+        old_port = conn["port"]
+        self.server.stop()         # the old instance is gone, with its discovery file
+        self.server.start()        # «restarted»: new port, new token
+        answer = self.run_pumped(self.shim._call, conn, "get_project_summary", {}, 30.0)
+        self.assertTrue(answer["ok"], answer)
+        self.assertNotEqual(conn["port"], old_port)
+        self.assertEqual(conn["port"], self.server.port)
+        self.assertEqual(conn["token"], self.server.token)
 
     @unittest.skipUnless(HAVE_MCP, "the «mcp» SDK is not installed")
     def test_register_tools_uses_the_application_schema(self):
@@ -269,7 +280,7 @@ class ShimProxyTests(unittest.TestCase):
         _status, answer = self.shim._http_json(base + "/tools", token=info["token"], timeout=5.0)
         specs = answer["tools"]
         mcp = FastMCP("test")
-        count = self.shim._register_tools(mcp, base, info["token"], specs)
+        count = self.shim._register_tools(mcp, info, specs)
         self.assertEqual(count, len(specs))
         listed = asyncio.run(mcp.list_tools())
         self.assertEqual({t.name for t in listed}, {s["name"] for s in specs})

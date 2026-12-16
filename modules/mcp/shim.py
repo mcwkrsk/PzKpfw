@@ -5,7 +5,8 @@ An MCP client (Claude Desktop, Cursor, VS Code, Claude Code) launches this
 script over stdio. The shim
 
 1. finds the running PzKpfw through its discovery file (``mcp-<pid>.json`` in
-   the per-user data dir), picking the newest one that answers;
+   the per-user data dir), picking the newest one that answers, and re-finds it
+   when the application restarts on a new port;
 2. when none is alive, starts the application (the installed copy through its
    bundled runtime, the sources through ``python -m is2_re.app``) and waits;
 3. exposes every application tool as an MCP tool and forwards each call to the
@@ -111,7 +112,14 @@ def _discover() -> dict | None:
 
 def _launch_app() -> bool:
     """Start PzKpfw when no instance is alive. True when a launch was attempted."""
-    for parent in (MODULE_DIR, *MODULE_DIR.parents):
+    roots = [MODULE_DIR, *MODULE_DIR.parents]
+    # Installed modules live in the data dir, not next to the application: also
+    # check the documented default install location (%LOCALAPPDATA%\Programs\PzKpfw).
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            roots.append(Path(local) / "Programs" / "PzKpfw")
+    for parent in roots:
         # installed copy: runtime\pythonw.exe pzkpfw.pyw
         launcher = parent / "pzkpfw.pyw"
         runtime_python = parent / "runtime" / "pythonw.exe"
@@ -157,12 +165,29 @@ def _ensure_app() -> dict | None:
     return None
 
 
-def _call(base: str, token: str, name: str, params: dict, timeout: float) -> dict:
-    """Forward one tool call; never raises — the AI client gets a structured answer."""
-    status, answer = _http_json(base + "/call", token=token,
+def _base(conn: dict) -> str:
+    return f"http://{conn['host']}:{conn['port']}"
+
+
+def _call(conn: dict, name: str, params: dict, timeout: float) -> dict:
+    """Forward one tool call; never raises — the AI client gets a structured answer.
+    ``conn`` is the discovery info, updated in place. The application may have
+    restarted on a new port (or died): when it does not answer or rejects the
+    stale token with 403, re-discover it and retry once."""
+    status, answer = _http_json(_base(conn) + "/call", token=conn["token"],
                                 body={"name": name, "params": params}, timeout=timeout)
     if status == 200 and isinstance(answer, dict):
         return answer
+    if status == 0 or status == 403:
+        fresh = _ensure_app()
+        if fresh is not None:
+            if (fresh["port"], fresh["token"]) != (conn["port"], conn["token"]):
+                _log(f"PzKpfw перезапущен: {fresh['host']}:{fresh['port']} (pid {fresh.get('pid')})")
+            conn.update(fresh)
+            status, answer = _http_json(_base(conn) + "/call", token=conn["token"],
+                                        body={"name": name, "params": params}, timeout=timeout)
+            if status == 200 and isinstance(answer, dict):
+                return answer
     if isinstance(answer, dict) and answer.get("ok") is False:
         return answer
     return {"ok": False, "state": {},
@@ -170,7 +195,7 @@ def _call(base: str, token: str, name: str, params: dict, timeout: float) -> dic
             "text": f"INTERNAL: the application did not answer (HTTP {status})"}
 
 
-def _register_tools(mcp, base: str, token: str, specs: list) -> int:
+def _register_tools(mcp, conn: dict, specs: list) -> int:
     """Expose every application tool as an MCP tool with the application's schema."""
     from mcp.server.fastmcp.tools.base import Tool
     from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
@@ -196,7 +221,7 @@ def _register_tools(mcp, base: str, token: str, specs: list) -> int:
 
         def make_wrapper(tool_name):
             def wrapper(**kwargs):
-                answer = _call(base, token, tool_name, kwargs, float(spec.get("timeout", 30.0)) + 30.0)
+                answer = _call(conn, tool_name, kwargs, float(spec.get("timeout", 30.0)) + 30.0)
                 return json.dumps(answer, ensure_ascii=False)
             wrapper.__name__ = tool_name
             return wrapper
@@ -227,14 +252,14 @@ def main() -> int:
     info = _ensure_app()
     if info is None:
         return 1
-    base = f"http://{info['host']}:{info['port']}"
-    status, answer = _http_json(base + "/tools", token=info["token"], timeout=PING_TIMEOUT)
+    conn = info    # updated in place when the application restarts
+    status, answer = _http_json(_base(conn) + "/tools", token=conn["token"], timeout=PING_TIMEOUT)
     if status != 200 or not isinstance(answer, dict):
         _log(f"приложение не отдало список инструментов (HTTP {status})")
         return 1
     from mcp.server.fastmcp import FastMCP
     mcp = FastMCP("PzKpfw")
-    count = _register_tools(mcp, base, info["token"], answer.get("tools", []))
+    count = _register_tools(mcp, conn, answer.get("tools", []))
     _log(f"инструментов: {count}; «Разрешить управление» в PzKpfw должно быть включено человеком")
     mcp.run()
     return 0

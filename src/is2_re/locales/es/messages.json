@@ -1422,5 +1422,6 @@
   "отчёт": "informe",
   "отчёт в DOCX": "informe DOCX",
   "схему СПД": "esquema SPD",
-  "формы спецификаций": "formularios de especificación"
+  "формы спецификаций": "formularios de especificación",
+  "Операция WERDEN удалит данные из проекта. Продолжить?": "La operación WERDEN eliminará datos del proyecto. ¿Continuar?"
 }

@@ -48,8 +48,6 @@ def register(c):
         c.doc()
         target = c.validate_output_path(params.get("path"), must_exist=False,
                                         overwrite=bool(params.get("overwrite", False)))
-        if target.exists() and not params.get("overwrite", False):
-            raise AutomationError("NEEDS_CONFIRM", f"{target} already exists; repeat with overwrite=true")
         if target.exists():
             c.confirm_overwrite(target, tr("схему СПД"))
         try:
@@ -72,8 +70,6 @@ def register(c):
         doc = c.doc()
         target = c.validate_output_path(params.get("path"), overwrite=bool(params.get("overwrite", False)))
         if target.exists():
-            if not params.get("overwrite", False):
-                raise AutomationError("NEEDS_CONFIRM", f"{target} already exists; repeat with overwrite=true")
             c.confirm_overwrite(target, tr("диаграмму декомпозиции"))
         page = c.page("decomposition")
         sheet = str(params.get("sheet") or "").strip()
@@ -123,8 +119,6 @@ def register(c):
         target = c.validate_output_path(params.get("path"), extensions={".html"},
                                         overwrite=bool(params.get("overwrite", False)))
         if target.exists():
-            if not params.get("overwrite", False):
-                raise AutomationError("NEEDS_CONFIRM", f"{target} already exists; repeat with overwrite=true")
             c.confirm_overwrite(target, tr("формы спецификаций"))
         try:
             c.page("specs").export_html(target)
@@ -143,8 +137,6 @@ def register(c):
         target = c.validate_output_path(params.get("path"), extensions={".csv"},
                                         overwrite=bool(params.get("overwrite", False)))
         if target.exists():
-            if not params.get("overwrite", False):
-                raise AutomationError("NEEDS_CONFIRM", f"{target} already exists; repeat with overwrite=true")
             c.confirm_overwrite(target, tr("матрицу"))
         try:
             write_export(c.doc(), target, "primary-matrix", source_path=c.session().path,
@@ -164,8 +156,6 @@ def register(c):
         target = c.validate_output_path(params.get("path"), extensions={".html"},
                                         overwrite=bool(params.get("overwrite", False)))
         if target.exists():
-            if not params.get("overwrite", False):
-                raise AutomationError("NEEDS_CONFIRM", f"{target} already exists; repeat with overwrite=true")
             c.confirm_overwrite(target, tr("отчёт"))
         try:
             write_export(c.doc(), target, "report", source_path=c.session().path, overwrite=True)

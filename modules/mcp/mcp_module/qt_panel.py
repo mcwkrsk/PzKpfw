@@ -113,6 +113,9 @@ class McpPanel:
         self.refresh()
 
     def _disable(self):
+        # Мгновенный запрет: каждый вызов сразу получает MCP_DISABLED_IN_APP.
+        # Сервер не останавливаем: файл обнаружения остаётся, и stdio-прокси не
+        # запускает второе приложение, пока MCP-сессия клиента ещё жива.
         self.enable_box.setChecked(False)
         self.server.enabled = False
         self.refresh()
