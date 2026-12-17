@@ -4,14 +4,6 @@ PzKpfw — экспериментальный открытый редактор 
 
 ## Установка
 
-### Через ИИ-агента
-
-Отправьте этот промпт своему ИИ-агенту:
-
-```
-Прочитай github.com/mcwkrsk/PzKpfw/blob/master/skills/pzkpfw-install/SKILL.md и установи мне PzKpfw
-```
-
 ### Windows
 
 Скачайте `PzKpfw-Setup-<версия>.exe` из [последнего релиза](https://github.com/mcwkrsk/PzKpfw/releases/latest) и запустите его. Права администратора не нужны: установка per-user, среда выполнения (с Qt, около 50 МБ) скачивается сама и проверяется по контрольной сумме. Файлы `.is2` открываются двойным щелчком; если PzKpfw уже установлена, установщик назовёт версию и спросит, обновить ли её. Дополнительные возможности ставятся через «Модули → Управление модулями…».
@@ -25,6 +17,14 @@ sudo pacman -U pzkpfw-1.5.1-1-x86_64.pkg.tar.zst
 ```
 
 Программа встаёт в `/opt/pzkpfw`, launcher — `/usr/bin/pzkpfw` (Qt-интерфейс), файлы `.is2` ассоциируются с PzKpfw. Зависимости ставит pacman: `python`, `pyside6`, `python-docx`, `python-pillow`, `tk`, `hicolor-icon-theme`.
+
+### Через ИИ-агента
+
+Отправьте этот промпт своему ИИ-агенту:
+
+```
+Прочитай github.com/mcwkrsk/PzKpfw/blob/master/skills/pzkpfw-install/SKILL.md и установи мне PzKpfw
+```
 
 ## Возможности
 
