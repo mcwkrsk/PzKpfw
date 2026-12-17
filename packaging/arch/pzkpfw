@@ -1,0 +1,5 @@
+#!/bin/sh
+# PzKpfw launcher for the pacman install. pzkpfw.pyw sets PZKPFW_INSTALL_DIR
+# and adds /opt/pzkpfw/app to sys.path; is2_re.app then starts the Qt
+# interface (the Tkinter one only with --classic or without PySide6).
+exec /usr/bin/python3 /opt/pzkpfw/pzkpfw.pyw "$@"

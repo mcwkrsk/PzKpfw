@@ -1,0 +1,58 @@
+# Maintainer: PzKpfw contributors
+#
+# Arch Linux package for PzKpfw (pacman install, Qt interface like on Windows).
+#
+# Build on any Linux with base-devel:
+#   makepkg -cf
+# or from this repo with Docker (clean Arch container):
+#   packaging/arch/build_pkg.sh
+# Install the result:
+#   sudo pacman -U pzkpfw-1.5.1-1-x86_64.pkg.tar.zst
+
+pkgname=pzkpfw
+pkgver=1.5.1
+pkgrel=1
+pkgdesc="Experimental open-source editor for IS-2 (.is2) projects, Qt interface"
+arch=('x86_64')
+url="https://github.com/mcwkrsk/PzKpfw"
+license=('GPL-3.0-or-later')
+# The program is pure Python; PySide6/python-docx/Pillow match requirements.txt
+# (PySide6-Essentials >=6.8,<7 / python-docx >=1.1,<2 / Pillow >=10,<14).
+# tk is needed because even the Qt interface imports is2_re.ui_theme.
+depends=('python' 'pyside6' 'python-docx' 'python-pillow' 'tk' 'hicolor-icon-theme')
+# The tag tarball predates packaging/arch/, so the small desktop integration
+# files live next to this PKGBUILD and are sources of their own.
+source=("https://github.com/mcwkrsk/PzKpfw/archive/refs/tags/v${pkgver}.tar.gz"
+        'pzkpfw'
+        'pzkpfw.desktop'
+        'pzkpfw.xml'
+        'pzkpfw.png')
+sha256sums=('fa723e95c4ff2a06834b365c48c34e6903827b615fca2f94b9430997c576022f'
+            '72bdc19a8d04d15f8d441eab2c87f29ae75be142d089638e254fb7f27be16a35'
+            '2801691ccc07cfc07ebfc8a2c38548f696ad4e7a86acc87beb3ecee695069fcb'
+            '4d181584f8dab02bacf4409e1f6dd4439506436e67ac7c80a70953d06eda17d8'
+            '6e9278da9612c2e7b7941bc41b169947bf646b4040ab692479147c81947a089b')
+
+package() {
+  cd "PzKpfw-$pkgver"
+
+  # The program itself: the same Python sources the Windows installer stages.
+  install -d "$pkgdir/opt/pzkpfw/app"
+  cp -a src/is2_re "$pkgdir/opt/pzkpfw/app/is2_re"
+  install -Dm644 installer/pzkpfw.pyw "$pkgdir/opt/pzkpfw/pzkpfw.pyw"
+  install -Dm644 LICENSE "$pkgdir/opt/pzkpfw/LICENSE.txt"
+
+  # Marker file: is2_re.installation.is_installed_copy() must recognise the
+  # installed copy exactly like the Windows per-user install does.
+  printf '{"version": "%s", "runtime": "arch-system-python"}\n' "$pkgver" \
+    > "$pkgdir/opt/pzkpfw/pzkpfw-install.json"
+
+  # Launcher, desktop entry, .is2 association and icon (local sources).
+  install -Dm755 "$srcdir/pzkpfw" "$pkgdir/usr/bin/pzkpfw"
+  install -Dm644 "$srcdir/pzkpfw.desktop" \
+    "$pkgdir/usr/share/applications/pzkpfw.desktop"
+  install -Dm644 "$srcdir/pzkpfw.xml" \
+    "$pkgdir/usr/share/mime/packages/pzkpfw.xml"
+  install -Dm644 "$srcdir/pzkpfw.png" \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/pzkpfw.png"
+}

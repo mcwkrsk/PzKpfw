@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PzKpfw
+GenericName=IS-2 project editor
+Comment=Experimental open-source editor for .is2 (IS-2) projects
+Exec=pzkpfw %f
+Icon=pzkpfw
+Terminal=false
+Categories=Development;TextEditor;
+MimeType=application/x-pzkpfw;
