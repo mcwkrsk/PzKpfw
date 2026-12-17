@@ -9,7 +9,7 @@ PzKpfw — экспериментальный открытый редактор 
 Отправьте этот промпт своему ИИ-агенту:
 
 ```
-Прочитай https://github.com/mcwkrsk/PzKpfw/blob/master/skills/pzkpfw-install/SKILL.md и установи мне PzKpfw
+Прочитай github.com/mcwkrsk/PzKpfw/blob/master/skills/pzkpfw-install/SKILL.md и установи мне PzKpfw
 ```
 
 ### Windows
