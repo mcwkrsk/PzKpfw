@@ -15,7 +15,7 @@ from .controller import AutomationError
 
 # WERDEN registry operations that destroy data; they go through the same gate as
 # the dedicated delete_* tools (confirm=true from the AI + the human's dialog).
-_DESTRUCTIVE_WERDEN = ("delete_action", "delete_object", "delete_parameter")
+_DESTRUCTIVE_WERDEN = ("delete_action", "delete_object", "delete_parameter", "drop_matrix_links")
 
 
 def _guard_destructive(c, params, names):
@@ -23,7 +23,7 @@ def _guard_destructive(c, params, names):
     bad = [n for n in names if n in _DESTRUCTIVE_WERDEN]
     if not bad:
         return
-    if not params.get("confirm", False):
+    if params.get("confirm") is not True:
         c.require_confirm("this WERDEN call", {"operations": bad})
     if not c.confirm(tr("Подтверждение удаления"),
                      tr("Операция WERDEN удалит данные из проекта. Продолжить?")):

@@ -122,12 +122,16 @@ def parse_catalogue(data) -> list[CatalogueEntry]:
             url, sha = str(item.get("url", "")), str(item.get("sha256", "")).lower()
             if not url.startswith("https://") or not re.fullmatch(r"[0-9a-f]{64}", sha):
                 continue
+            try:
+                size = int(item.get("size") or 0)
+            except (TypeError, ValueError):
+                continue
         except (ModuleError, AttributeError):
             continue
         if manifest.id in seen:
             continue
         seen.add(manifest.id)
-        entries.append(CatalogueEntry(manifest, url, sha, int(item.get("size") or 0), str(item.get("homepage") or "")))
+        entries.append(CatalogueEntry(manifest, url, sha, size, str(item.get("homepage") or "")))
     return entries
 
 

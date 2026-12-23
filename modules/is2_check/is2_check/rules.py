@@ -107,12 +107,15 @@ class _Model:
         self.top = [i for i in self.pds if i not in self.parent]
         self.code, self.pos = {}, {}
         if len(self.top) == 1:
-            level, row = 1, [self.top[0]]
+            level, row, seen = 1, [self.top[0]], set()
             while row:
                 for n, ident in enumerate(row, 1):
+                    if ident in seen:
+                        continue
+                    seen.add(ident)
                     self.code[ident] = f"z{level}{n}" if level < 10 and n < 10 else f"z{level}.{n}"
                     self.pos[ident] = (level, n)
-                row = [c for i in row for c in self.kids.get(i, [])]
+                row = [c for i in row for c in self.kids.get(i, []) if c not in seen]
                 level += 1
         params_node = root.find(".//primaryModel/params")
         self.params = {} if params_node is None else {p.get("id", ""): p for p in params_node.findall("param")}
@@ -133,13 +136,15 @@ class _Model:
         result, stack = set(), [ident]
         while stack:
             node = stack.pop()
+            if node in result:
+                continue
             result.add(node)
             stack.extend(self.kids.get(node, []))
         return result
 
     def ancestors(self, ident):
         chain = [ident]
-        while chain[-1] in self.parent:
+        while chain[-1] in self.parent and self.parent[chain[-1]] not in chain:
             chain.append(self.parent[chain[-1]])
         return chain
 
@@ -195,7 +200,7 @@ def _structure(m: _Model, add):
             add("error", f"у блока типа «{TYPE_NAME[kind]}» степень формализации должна быть «аналитическая»", ident, "formal-alt")
         if kind == ELEMENT and formal not in (0, 1, 3):
             add("error", "у элемента степень формализации: аналитическая, эмпирическая или статистическая", ident, "formal-elem")
-        if ident != top and ident in m.parent:
+        if ident != top and ident in m.parent and m.parent[ident] in m.pds:
             if _int(node.get("level")) != _int(m.pds[m.parent[ident]].get("level")) + 1:
                 add("warning", "уровень блока не совпадает с положением в дереве (перенумеруйте z…)", ident, "level")
         if kind == ELEMENT and kids:
@@ -310,7 +315,7 @@ def _matrix(m: _Model, add):
             alt_arg[action].append(param)
         elif char == CH_LOOP:
             parent = m.parent.get(action)
-            if parent is None or m.type(parent) != LOOP:
+            if parent is None or parent not in m.pds or m.type(parent) != LOOP:
                 add("error", "«!» стоит не у тела цикла", action, "matrix-loop")
             loop_par[action].append(param)
         else:
@@ -320,7 +325,12 @@ def _matrix(m: _Model, add):
     # traversal order of elements (depth first, as the work is done)
     order = []
 
+    seen_walk = set()
+
     def walk(node):
+        if node in seen_walk:
+            return
+        seen_walk.add(node)
         kids = m.kids.get(node, [])
         if not kids:
             order.append(node)
@@ -502,7 +512,9 @@ def _branch_moves(m: _Model, star, plus, loop_params):
     nearest = {}
     for ident in m.pds:
         current = m.parent.get(ident)
-        while current is not None and m.type(current) != ALTERNATIVE:
+        seen_parents = set()
+        while current is not None and current not in seen_parents and m.type(current) != ALTERNATIVE:
+            seen_parents.add(current)
             current = m.parent.get(current)
         if current is not None:
             nearest[ident] = current

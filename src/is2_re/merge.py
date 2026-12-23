@@ -301,7 +301,7 @@ def merge_documents(
     _validate_resolutions(ctx)
     candidate = ProjectDocument(merged_root, source_path=ours.source_path)
 
-    base_issues = Counter(ours.validate(deep=True))
+    base_issues = Counter(base.validate(deep=True))
     after_issues = Counter(candidate.validate(deep=True))
     introduced = []
     for issue, count in after_issues.items():

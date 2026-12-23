@@ -27,7 +27,7 @@ def register(c):
                 "confirm": {"type": "boolean", "description": "Required true when unsaved changes exist."}}})
     def new_project(params):
         window = c.window
-        if window.session.dirty and not params.get("confirm", False):
+        if window.session.dirty and params.get("confirm") is not True:
             raise AutomationError("NEEDS_CONFIRM",
                                   "the current project has unsaved changes; repeat with confirm=true "
                                   "(the application will ask the human to save or discard)")
@@ -58,7 +58,7 @@ def register(c):
             if not params.get("discard_unsaved", False):
                 raise AutomationError("NEEDS_CONFIRM",
                                       "the current project has unsaved changes; repeat with discard_unsaved=true")
-            if not params.get("confirm", False):
+            if params.get("confirm") is not True:
                 raise AutomationError("NEEDS_CONFIRM",
                                       "open with loss of unsaved changes needs confirm=true as well")
             if not c.confirm(tr("Несохранённые изменения"),
@@ -104,7 +104,7 @@ def register(c):
         overwrite = bool(params.get("overwrite", False))
         if target.exists() and not overwrite:
             raise AutomationError("NEEDS_CONFIRM", f"{target} already exists; repeat with overwrite=true")
-        if target.exists() and not params.get("confirm", False):
+        if target.exists() and params.get("confirm") is not True:
             raise AutomationError("NEEDS_CONFIRM", "overwriting a file needs confirm=true")
         if target.exists() and not c.confirm(tr("Перезапись файла"),
                                              tr("Файл {path} уже существует. Перезаписать его?").format(path=target)):
@@ -123,7 +123,7 @@ def register(c):
                 "confirm": {"type": "boolean", "description": "Required true when unsaved changes exist."}}})
     def close_project(params):
         window = c.window
-        if window.session.dirty and not params.get("confirm", False):
+        if window.session.dirty and params.get("confirm") is not True:
             raise AutomationError("NEEDS_CONFIRM",
                                   "the project has unsaved changes; repeat with confirm=true")
         if window.session.dirty and not c.confirm(tr("Несохранённые изменения"),
@@ -157,7 +157,7 @@ def register(c):
                 "index": {"type": "integer", "description": "Which recovery copy (default: newest)."},
                 "confirm": {"type": "boolean", "description": "Required true."}}})
     def restore_recovery(params):
-        if not params.get("confirm", False):
+        if params.get("confirm") is not True:
             raise AutomationError("NEEDS_CONFIRM", "restore_recovery replaces the open project; "
                                                    "repeat with confirm=true")
         window = c.window
@@ -165,8 +165,16 @@ def register(c):
         if not orphans:
             raise AutomationError("NOT_FOUND", "there is no unsaved work to restore")
         index = params.get("index")
-        item = orphans[int(index)] if index is not None and 0 <= int(index) < len(orphans) \
-            else max(orphans, key=lambda r: r.saved_at)
+        if index is None:
+            item = max(orphans, key=lambda r: r.saved_at)
+        else:
+            try:
+                idx = int(index)
+            except (TypeError, ValueError):
+                raise AutomationError("BAD_REQUEST", f"index must be an integer, got {index!r}")
+            if not 0 <= idx < len(orphans):
+                raise AutomationError("BAD_REQUEST", f"index {idx} out of range ({len(orphans)} recovery copies)")
+            item = orphans[idx]
         if window.session.dirty and not c.confirm(tr("Восстановление"),
                                                   tr("Открыть восстановленную копию? Несохранённые изменения "
                                                      "текущего проекта будут потеряны.")):
@@ -202,7 +210,7 @@ def register(c):
                 "index": {"type": "integer", "description": "Which backup (default: newest)."},
                 "confirm": {"type": "boolean", "description": "Required true."}}})
     def restore_backup(params):
-        if not params.get("confirm", False):
+        if params.get("confirm") is not True:
             raise AutomationError("NEEDS_CONFIRM", "restore_backup replaces the project file; "
                                                    "repeat with confirm=true")
         session = c.session()
@@ -212,7 +220,16 @@ def register(c):
         if not records:
             raise AutomationError("NOT_FOUND", "there are no backups of this project")
         index = params.get("index")
-        record = records[int(index)] if index is not None and 0 <= int(index) < len(records) else records[0]
+        if index is None:
+            record = records[0]
+        else:
+            try:
+                idx = int(index)
+            except (TypeError, ValueError):
+                raise AutomationError("BAD_REQUEST", f"index must be an integer, got {index!r}")
+            if not 0 <= idx < len(records):
+                raise AutomationError("BAD_REQUEST", f"index {idx} out of range ({len(records)} backups)")
+            record = records[idx]
         # Restoring always replaces the project file, so the human confirms every time
         # (not only when there are unsaved changes).
         if not c.confirm(tr("Резервные копии"),

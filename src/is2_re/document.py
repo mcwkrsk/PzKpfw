@@ -22,6 +22,17 @@ MAX_PROJECT_BYTES = 128 * 1024 * 1024
 ACTION_FIELDS = {"name", "type", "formalization", "mark", "symbol", "status", "level", "number"}
 
 
+def _is_ascii_digits(value: str) -> bool:
+    """True only for ASCII decimal digits; str.isdigit() also accepts e.g. '²', which int() rejects."""
+    return value.isascii() and value.isdigit()
+
+
+def _reject_xml_entities(raw: bytes) -> None:
+    """Refuse DTD internal entities: expat expands them, so nested <!ENTITY> is a billion-laughs DoS."""
+    if b"<!ENTITY" in raw.upper():
+        raise ProjectFormatError("XML internal entities are not allowed")
+
+
 def _xml_parser() -> ET.XMLParser:
     return ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
 
@@ -122,6 +133,7 @@ class ProjectDocument:
         if size > MAX_PROJECT_BYTES:
             raise ProjectFormatError(f"project exceeds safety limit ({size} bytes > {MAX_PROJECT_BYTES})")
         raw = path.read_bytes()
+        _reject_xml_entities(raw)
         try:
             root = ET.fromstring(raw, parser=_xml_parser())
         except ET.ParseError as exc:
@@ -167,6 +179,7 @@ class ProjectDocument:
     def from_bytes(cls, raw: bytes) -> "ProjectDocument":
         if len(raw) > MAX_PROJECT_BYTES:
             raise ProjectFormatError("project exceeds safety limit")
+        _reject_xml_entities(raw)
         try:
             root = ET.fromstring(raw, parser=_xml_parser())
         except ET.ParseError as exc:
@@ -478,7 +491,7 @@ class ProjectDocument:
         ):
             try:
                 counter = _int_attr(container, key)
-                numeric = [int(n.get("id", "")) for n in nodes if (n.get("id", "").isdigit())]
+                numeric = [int(n.get("id", "")) for n in nodes if _is_ascii_digits(n.get("id", ""))]
                 if numeric and counter < max(numeric):
                     issues.append(f"<{container.tag}> {key}={counter} is below max current ID {max(numeric)}")
             except ProjectFormatError as exc:
@@ -512,7 +525,7 @@ class ProjectDocument:
             "parameter": self.params_node.findall("param"),
             "object": list(self.objects_node),
         }[kind]
-        numeric_ids = [int(n.get("id", "")) for n in records if n.get("id", "").isdigit()]
+        numeric_ids = [int(n.get("id", "")) for n in records if _is_ascii_digits(n.get("id", ""))]
         if numeric_ids and current < max(numeric_ids):
             raise ProjectFormatError(
                 f"<{node.tag}> {key}={current} is below max current ID {max(numeric_ids)}; refusing ID reuse"
@@ -562,10 +575,15 @@ class ProjectDocument:
         parents = [n.get("afe1") for n in self._links_of_type("2") if n.get("afe2") == child]
         if parents:
             raise ValueError(f"action {child} already has composition parent {parents[0]}")
-        # Prevent introducing a cycle.
+        # Prevent introducing a cycle. Guard against a pre-existing cycle in
+        # the input file, which would otherwise loop forever.
         cur = parent
         parent_map = {n.get("afe2"): n.get("afe1") for n in self._links_of_type("2")}
+        seen = set()
         while cur in parent_map:
+            if cur in seen:
+                raise ProjectFormatError("composition links contain a cycle")
+            seen.add(cur)
             cur = parent_map[cur]
             if cur == child:
                 raise ValueError("adding this child would create a composition cycle")
@@ -797,6 +815,8 @@ class ProjectDocument:
         node = next((n for n in nodes if n.get("id") == ident), None)
         if node is None:
             raise KeyError(f"record id {ident!r} does not exist")
+        if "id" in changes:
+            raise ValueError("record IDs are immutable; delete and add explicitly")
         for key, value in changes.items():
             if key == "id":
                 raise ValueError("record IDs are immutable; delete and add explicitly")

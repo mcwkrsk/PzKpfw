@@ -55,7 +55,7 @@ def register(c):
                 except Exception as exc:
                     raise AutomationError("PRECONDITION_FAILED", f"the project could not be saved: {exc}")
             else:
-                if not params.get("confirm", False):
+                if params.get("confirm") is not True:
                     raise AutomationError("NEEDS_CONFIRM",
                                           "quit_app(discard) loses unsaved changes; repeat with confirm=true")
                 if not c.confirm(tr("Выход"), tr("Выйти из PzKpfw, не сохраняя изменения?")):

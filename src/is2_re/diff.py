@@ -289,7 +289,11 @@ def compare_documents(reference: ProjectDocument, current: ProjectDocument) -> P
                         break
             identity = _stable_identity(child)
             child_group = [n for n in ref_children if n.tag == child.tag]
-            child_ambiguous = identity is None and len(child_group) > 1
+            # Duplicate stable identities are ambiguous too: restoring would
+            # create a duplicate, so they must not be marked restorable.
+            child_ambiguous = identity is None and len(child_group) > 1 or (
+                identity is not None and sum(1 for n in child_group
+                                             if _stable_identity(n) == identity) > 1)
             fragment = ET.tostring(child, encoding="unicode", short_empty_elements=True)
             add(kind="removed", parent_path=cur_path, index=ref_index, tag=child.tag,
                 reference_value=f"<{child.tag}> (старый XML-фрагмент)", fragment_xml=fragment,

@@ -93,7 +93,7 @@ def _load_pack(folder: Path, *, builtin: bool = False) -> LanguageInfo:
         messages = json.loads(messages_path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise LocalizationError(f"Missing language.json or messages.json in {folder}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         raise LocalizationError(f"Cannot read language pack {folder}: {exc}") from exc
     if not isinstance(metadata, dict) or not isinstance(messages, dict):
         raise LocalizationError("language.json and messages.json must contain JSON objects")
