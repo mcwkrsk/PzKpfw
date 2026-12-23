@@ -312,6 +312,19 @@ def _tool_rename_action(doc: ProjectDocument, args, kwargs=None) -> str:
     return f"rename_action: {vals[0]} -> {vals[1]!r}"
 
 
+_ACTION_DOMAINS = {"type": {"0", "1", "2", "3"}, "formalization": {"0", "1", "2", "3"},
+                   "status": {"0", "1"}}
+
+
+def _check_action_domain(field_name, value):
+    if value is None:
+        return
+    allowed = _ACTION_DOMAINS.get(field_name)
+    if allowed is not None and str(value) not in allowed:
+        raise WerdenError("PRECONDITION_FAILED",
+                          f"set_action: {field_name}={value!r} is outside {sorted(allowed)}")
+
+
 def _tool_set_action(doc: ProjectDocument, args, kwargs=None) -> str:
     # Internal callers may pass value=... verbatim (None removes the attribute,
     # "" sets it empty); the text form uses the atom "none" for removal.
@@ -325,6 +338,7 @@ def _tool_set_action(doc: ProjectDocument, args, kwargs=None) -> str:
     field_name = vals[1]
     if field_name not in ACTION_FIELDS:
         raise WerdenError("PRECONDITION_FAILED", f"set_action: unsupported field {field_name!r}")
+    _check_action_domain(field_name, value)
     doc.update_action(vals[0], **{field_name: value})
     return f"set_action: {vals[0]}.{field_name}={value!r}"
 
@@ -333,6 +347,9 @@ def _tool_add_action(doc: ProjectDocument, args, kwargs=None):
     vals = _args(args); _need(vals, 2, "add_action")
     kw = kwargs or {}
     parent = kw["parent_id"] if "parent_id" in kw else (vals[2] if len(vals) > 2 else None)
+    _check_action_domain("type", vals[1])
+    _check_action_domain("formalization", kw.get("formalization", "0"))
+    _check_action_domain("status", kw.get("status", "0"))
     new_id = doc.add_action(
         vals[0], action_type=vals[1], parent_id=parent,
         formalization=kw.get("formalization", "0"), status=kw.get("status", "0"),
@@ -365,6 +382,8 @@ def _tool_add_parameter(doc: ProjectDocument, args, kwargs=None):
         attrs = {"sign": vals[0]}
         if len(vals) > 1:
             attrs["name"] = vals[1]
+    if attrs.get("sign") and any(p.get("sign") == attrs["sign"] for p in doc.params_node.findall("param")):
+        raise WerdenError("PRECONDITION_FAILED", f"add_parameter: sign {attrs['sign']!r} is already used")
     new_id = doc.add_parameter(attrs)
     return f"add_parameter: {new_id} sign={attrs.get('sign', '')!r}", new_id
 
@@ -379,13 +398,18 @@ def _tool_update_parameter(doc: ProjectDocument, args, kwargs=None) -> str:
         value = None if vals[2] == "none" else vals[2]
     if vals[1] == "id":
         raise WerdenError("PRECONDITION_FAILED", "update_parameter: record IDs are immutable")
+    if vals[1] == "sign" and value is not None:
+        for other in doc.params_node.findall("param"):
+            if other.get("id") != vals[0] and other.get("sign") == str(value):
+                raise WerdenError("PRECONDITION_FAILED",
+                                  f"update_parameter: sign {value!r} is already used by parameter {other.get('id')!r}")
     doc.update_parameter(vals[0], **{vals[1]: value})
     return f"update_parameter: {vals[0]}.{vals[1]}={value!r}"
 
 
 def _tool_set_parameter_object(doc: ProjectDocument, args, kwargs=None) -> str:
     vals = _args(args); _need(vals, 2, "set_parameter_object", exact=True)
-    doc.set_parameter_object(vals[0], None if vals[1] == "none" else vals[1])
+    doc.set_parameter_object(vals[0], None if vals[1] in ("none", "0") else vals[1])
     return f"set_parameter_object: {vals[0]}.o={vals[1]!r}"
 
 
@@ -501,7 +525,7 @@ def _check_add_child(doc, args, kwargs=None):
 def _check_set_parameter_object(doc, args, kwargs=None):
     vals = _args(args)
     current = doc.parameter(vals[0]).get("o")
-    return (current in (None, "", "0")) if vals[1] == "none" else current == vals[1]
+    return (current in (None, "", "0")) if vals[1] in ("none", "0") else current == vals[1]
 
 
 WERDEN_TOOLS: dict[str, ToolSpec] = {

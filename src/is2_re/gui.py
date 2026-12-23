@@ -3436,6 +3436,7 @@ class Is2Studio(tk.Tk):
         try:
             doc = ProjectDocument.load(target)
             self._flush_view_state_save()
+            self._autosave_backed_up.clear()  # next autosave-to-file must back up the freshly loaded file
             self.doc = doc
             self.path = Path(target)
             self.graph_selected_key = None

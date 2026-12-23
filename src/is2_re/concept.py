@@ -13,6 +13,11 @@ import xml.etree.ElementTree as ET
 
 from .model import ProjectFormatError
 
+
+def _is_ascii_digits(value: str) -> bool:
+    return value.isascii() and value.isdigit()
+
+
 CATEGORY_FIELDS = {
     "name", "class", "group", "number", "status", "autoRange", "codingType"
 }
@@ -196,7 +201,7 @@ class ConceptStructureDocument:
             current = _integer(node.get(key), f"cs@{key}")
         except ProjectFormatError:
             raise
-        values = [int(x.get("id", "")) for x in records if (x.get("id", "").isdigit())]
+        values = [int(x.get("id", "")) for x in records if (_is_ascii_digits(x.get("id", "")))]
         if values and current < max(values):
             raise ProjectFormatError(f"cs@{key}={current} is below max current ID {max(values)}; refusing ID reuse")
         nxt = current + 1
@@ -623,7 +628,7 @@ class ConceptStructureDocument:
         try:
             elem_counter = _integer(cs.get("last_elem_id"), "cs@last_elem_id")
             elemets = cs.find("elemets")
-            ids = [int(n.get("id", "")) for n in (list(elemets) if elemets is not None else []) if n.get("id", "").isdigit()]
+            ids = [int(n.get("id", "")) for n in (list(elemets) if elemets is not None else []) if _is_ascii_digits(n.get("id", ""))]
             if ids and elem_counter < max(ids):
                 issues.append(f"cs@last_elem_id={elem_counter} below max SubjectCategory ID {max(ids)}")
         except ProjectFormatError as exc:
@@ -631,7 +636,7 @@ class ConceptStructureDocument:
         try:
             link_counter = _integer(cs.get("last_link_id"), "cs@last_link_id")
             links_container = cs.find("links")
-            ids = [int(n.get("id", "")) for n in (list(links_container) if links_container is not None else []) if n.get("id", "").isdigit()]
+            ids = [int(n.get("id", "")) for n in (list(links_container) if links_container is not None else []) if _is_ascii_digits(n.get("id", ""))]
             if ids and link_counter < max(ids):
                 issues.append(f"cs@last_link_id={link_counter} below max SCBinaryLink ID {max(ids)}")
         except ProjectFormatError as exc:

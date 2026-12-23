@@ -131,8 +131,12 @@ class RecoveryStore:
                 continue
             if not payload_path.is_file() or not isinstance(meta, dict):
                 continue
+            try:
+                saved_at = float(meta.get("saved_at") or 0)
+            except (TypeError, ValueError):
+                continue
             result.append(Recovery(payload_path, meta_path, meta.get("source") or None,
-                                   str(meta.get("title") or ""), float(meta.get("saved_at") or 0)))
+                                   str(meta.get("title") or ""), saved_at))
         return sorted(result, key=lambda item: item.saved_at, reverse=True)
 
     @staticmethod

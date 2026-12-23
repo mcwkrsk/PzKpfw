@@ -333,6 +333,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        # Never let a report or edited project overwrite its own input .is2.
+        if getattr(args, "input", None) and getattr(args, "output", None):
+            if Path(args.output).resolve() == Path(args.input).resolve():
+                raise ValueError("output must differ from the input project")
         if args.command == "diff":
             result = compare_project_files(args.reference, args.current)
             report = result.as_dict(include_fragments=args.include_fragments)
@@ -469,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError('--depth must be nonnegative')
             doc=ProjectDocument.load(args.input)
             graphic=scene_svg(build_course_scene(doc, args.focus, max_depth=args.depth))
+            args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(graphic,encoding='utf-8')
             print(json.dumps({'output':str(args.output),'source':str(args.input),'format':'SVG'},ensure_ascii=False))
             return 0
@@ -687,9 +692,8 @@ def main(argv: list[str] | None = None) -> int:
                               "json_export": str(args.output) if args.output else None}, ensure_ascii=False, indent=2))
             return 0
         doc = ProjectDocument.load(args.input)
-        if args.command in {"convert-action", "insert-sibling", "add-primary-link", "remove-primary-link", "set-primary-link-power"}:
-            if args.input.resolve() == args.output.resolve():
-                raise ValueError('Refusing to replace input project; save to a separate output .is2')
+        if args.input.resolve() == args.output.resolve():
+            raise ValueError('Refusing to replace input project; save to a separate output .is2')
         if args.command == "roundtrip":
             issues = doc.roundtrip_to(args.output)
             print(json.dumps({"output": str(args.output), "semantic_roundtrip": "PASS", "validation_issues": issues}, ensure_ascii=False, indent=2))

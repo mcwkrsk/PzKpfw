@@ -186,7 +186,7 @@ class Controller:
             if modal is not None:
                 raise AutomationError("MODAL_DIALOG_OPEN", self._describe_dialog(modal),
                                       {"dialog": self._describe_dialog(modal)})
-        if tool.destructive and not params.get("confirm", False) and tool.name in DESTRUCTIVE_NEEDS_CONFIRM:
+        if tool.destructive and params.get("confirm") is not True and tool.name in DESTRUCTIVE_NEEDS_CONFIRM:
             raise AutomationError("NEEDS_CONFIRM",
                                   f"{tool.name} is dangerous; repeat it with confirm=true (and expect a "
                                   f"confirmation dialog in the application).",
@@ -404,7 +404,9 @@ class Controller:
         elif role == "reject":
             box = modal.findChild(QDialogButtonBox)
             target = box.button(box.rejectRole()) if box is not None else None
-        if target is None and 0 <= index < len(buttons):
+        # Index fallback only when the caller gave neither button nor role;
+        # a miss on button/role must be NOT_FOUND, not a silent first button.
+        if target is None and button_text is None and role is None and 0 <= index < len(buttons):
             target = buttons[index]
         if target is None:
             raise AutomationError("NOT_FOUND", f"no button {button_text!r}/{role!r} on the dialog; "

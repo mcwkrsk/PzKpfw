@@ -493,6 +493,7 @@ class MainWindow(QMainWindow):
     def open_project(self, target) -> dict:
         """No dialogs: open a project file, remember it, report status. Raises on error."""
         issues = self.session.open(target)
+        self._autosave_backed_up.clear()  # next autosave-to-file must back up the freshly loaded file
         remember_recent_file(target)
         doc = self.session.doc
         self.show_status(tr("Открыт: {name} — {count} действий; замечаний: {issues}").format(
@@ -518,6 +519,7 @@ class MainWindow(QMainWindow):
     def create_project(self, name, root_title, *, author="") -> dict:
         """No dialogs: a new coursework project in memory (same fields as the dialog)."""
         doc = create_course_project(name, root_title, author=author)
+        self._autosave_backed_up.clear()
         self.session.adopt(doc, None, saved=False, kind="new")
         self.show_status(tr("Проект создан. Добавляйте действия, параметры и сохраняйте .is2 через Ctrl+S"))
         return {"name": name, "root": root_title, "author": author}
@@ -585,16 +587,6 @@ class MainWindow(QMainWindow):
             if path.lower().endswith((".is2", ".xml")):
                 self.open_file(path)
                 break
-
-    def closeEvent(self, event):
-        if not self._confirm_discard():
-            event.ignore()
-            return
-        self.autosave.reset()
-        self.autosave_writer.wait()
-        self.recovery.discard()
-        self.dock.shutdown()
-        event.accept()
 
     # ---- autosave --------------------------------------------------------------------------------------
     def _autosave_now(self):

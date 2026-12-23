@@ -139,6 +139,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             request = self._body()
+            if not isinstance(request, dict):
+                raise ValueError("request body must be a JSON object")
             name = str(request.get("name") or "")
             params = request.get("params") or {}
             if not isinstance(params, dict):
@@ -261,7 +263,10 @@ class McpServer:
         try:
             folder = data_dir()
             folder.mkdir(parents=True, exist_ok=True)
-            self.discovery_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            # The file carries a bearer token: write it owner-only on POSIX.
+            fd = os.open(self.discovery_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False))
         except OSError:
             pass
 

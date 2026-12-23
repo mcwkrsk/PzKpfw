@@ -91,7 +91,14 @@ class Project:
 
 def load_project(path: str | Path) -> Project:
     path = Path(path)
-    raw = path.read_bytes()
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ProjectFormatError(f"cannot read {path}: {exc}") from exc
+    if len(raw) > 128 * 1024 * 1024:
+        raise ProjectFormatError("project exceeds safety limit")
+    if b"<!ENTITY" in raw.upper():
+        raise ProjectFormatError("XML internal entities are not allowed")
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as e:

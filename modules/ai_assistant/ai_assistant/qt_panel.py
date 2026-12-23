@@ -500,6 +500,7 @@ class AssistantPanel:
             self.api.delete_secret(provider.key)
         except Exception as exc:
             QMessageBox.warning(self.frame, "ИИ-помощник", str(exc))
+            return
         self.settings.data["provider"] = None
         self.settings.data["base_url"] = ""
         self.settings.save()

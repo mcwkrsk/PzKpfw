@@ -53,6 +53,12 @@ def register(c):
                     break
         if target is None:
             raise AutomationError("NOT_FOUND", f"no enabled button with text {text!r}")
+        # Re-check the *matched* button: a partial request like "сохранить"
+        # must not click "Не сохранять".
+        if any(bad in target.text().lower() for bad in FORBIDDEN_TEXT):
+            raise AutomationError("PRECONDITION_FAILED",
+                                  f"«{target.text()}» is a destructive action; use the dedicated "
+                                  f"confirm-guarded tools instead of clicking")
         target.click()
         return {"clicked": target.text()}
 

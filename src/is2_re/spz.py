@@ -12,6 +12,11 @@ import xml.etree.ElementTree as ET
 
 from .model import ProjectFormatError
 
+
+def _is_ascii_digits(value: str) -> bool:
+    return value.isascii() and value.isdigit()
+
+
 SCALAR_FIELDS = {
     "name", "type", "status", "formalization", "level", "number", "symbol"
 }
@@ -551,7 +556,7 @@ class DynamicStructureDocument:
         if spz is not None:
             try:
                 high = _int_attr(spz, "last_id")
-                numeric = [int(ident) for ident in ids if ident.isdigit()]
+                numeric = [int(ident) for ident in ids if _is_ascii_digits(ident)]
                 if numeric and high < max(numeric):
                     issues.append(f"spz@last_id={high} is below max AElement ID {max(numeric)}")
             except ProjectFormatError as exc:
@@ -630,7 +635,7 @@ class DynamicStructureDocument:
 
     def _next_id(self, spz: ET.Element, records: Iterable[ET.Element]) -> str:
         current = _int_attr(spz, "last_id")
-        numeric = [int(n.get("id", "")) for n in records if n.get("id", "").isdigit()]
+        numeric = [int(n.get("id", "")) for n in records if _is_ascii_digits(n.get("id", ""))]
         if numeric and current < max(numeric):
             raise ProjectFormatError(
                 f"spz@last_id={current} is below max current ID {max(numeric)}; refusing ID reuse"
